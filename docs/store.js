@@ -20,6 +20,7 @@
     demo, sb,
     data: load('cache', { clients: [], jobs: [], entries: [], settings: { id: 1, data: {} } }),
     outbox: load('outbox', []),
+    ver: 0,
     status: 'idle', // idle | syncing | offline | error
     lastError: null,
     listeners: new Set(),
@@ -44,7 +45,7 @@
       if (this.outbox.length) return; // still offline; keep local copy
       try {
         this.status = 'syncing'; this.emit();
-        const next = {};
+        const ver = this.ver; const next = {};
         for (const t of TABLES) {
           const rows = []; let from = 0;
           for (;;) {
@@ -55,6 +56,7 @@
           next[t] = rows;
         }
         next.settings = next.settings[0] || { id: 1, data: {} };
+        if (this.ver !== ver || this.outbox.length) { this.status = 'idle'; this.emit(); return this.flush(); }
         this.data = next; this.status = 'idle'; this.lastError = null;
         this.persist(); this.emit();
       } catch (e) { this.fail(e); }
@@ -74,7 +76,7 @@
       if (table === 'jobs') this.data.entries = this.data.entries.filter(e => e.job_id !== id);
       this.queue({ op: 'del', table, id });
     },
-    queue(op) { if (!demo) this.outbox.push(op); this.persist(); this.emit(); if (!demo) this.flush(); },
+    queue(op) { this.ver++; if (!demo) this.outbox.push(op); this.persist(); this.emit(); if (!demo) this.flush(); },
 
     async flush() {
       if (demo || this.flushing || !this.outbox.length) return;

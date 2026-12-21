@@ -15,7 +15,7 @@ const SORTS = { client: 'Recent clients first', az: 'A–Z', recent: 'Recent job
 const d = s => new Date(s);
 const money = v => v == null || isNaN(v) ? '' : '$' + (Math.round(v * 100) % 100 ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : Math.round(v).toLocaleString('en-US'));
 const hrs = h => (Math.round(h * 100) / 100) + 'h';
-const fmtT = s => d(s).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }).replace(' ', '\u202f');
+const fmtT = s => d(s).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 const fmtDay = s => d(s).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 const short = s => s ? d(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' }) : 'no time yet';
 const pad = n => String(n).padStart(2, '0');
@@ -51,7 +51,7 @@ function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = fals
 
 // ---------- sheet ----------
 function openSheet(html, bind) {
-  const sh = $('sheet'); sh.innerHTML = '<div class="grab"></div>' + html;
+  const sh = $('sheet'); sh.onclick = sh.oninput = sh.onchange = null; sh.innerHTML = '<div class="grab"></div>' + html;
   $('scrim').hidden = false; requestAnimationFrame(() => sh.classList.add('on'));
   bind && bind(sh);
 }
@@ -159,6 +159,7 @@ function renderJob() {
       <div><small>Hours</small><b>${hrs(j.hours)}</b></div>
       <div><small>Real rate</small><b>${j.perHr ? money(Math.round(j.perHr)) + '/h' : '—'}</b></div>
     </div>
+    ${j.billing === 'flat' && j.fee && j.hours ? `<p class="ratenote">${money(j.fee)} flat fee ÷ ${hrs(j.hours)} tracked = ${money(Math.round(j.perHr))} an hour</p>` : j.billing === 'flat' && j.fee ? '<p class="ratenote">Clock in as you work to see what this fee pays per hour.</p>' : ''}
     <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
     ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>
       <button class="clockbig stop" id="clockOut">Clock out</button>
@@ -249,11 +250,11 @@ function editJob(id) {
   const clients = [...S.data.clients].sort((a, b) => a.code.localeCompare(b.code));
   openSheet(`<div class="sheethead"><button id="jCancel">Cancel</button><h3>${isNew ? 'New job' : 'Edit job'}</h3><button id="jSave">Save</button></div>
     <div class="card">
-      <div class="line"><span>Title</span><input id="jTitle" value="${esc(j.title)}" placeholder="Cubs Flythrough"></div>
+      <div class="line stack"><span>Job name</span><input id="jTitle" value="${esc(j.title)}" placeholder="Type the job name" autocomplete="off"></div>
       <div class="line"><span>Client</span><select id="jClient">${clients.map(c => `<option value="${c.id}" ${c.id === j.client_id ? 'selected' : ''}>${esc(c.code)}${c.name ? ' (' + esc(c.name) + ')' : ''}</option>`).join('')}<option value="__new">New client…</option></select></div>
-      <div class="line" id="jNewRow" hidden><span>Client initials</span><input id="jNewCode" placeholder="MW" autocapitalize="characters"></div>
+      <div class="line" id="jNewRow" hidden><span>Client initials</span><input id="jNewCode" placeholder="e.g. MW" autocapitalize="characters" autocomplete="off"></div>
       <div class="line"><span>Pay</span><div class="seg" id="jBill">${[['flat', 'Flat fee'], ['hourly', 'Hourly'], ['none', 'None']].map(([k, l]) => `<button data-b="${k}" class="${j.billing === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-      <div class="line" id="jFeeRow"><span id="jFeeLbl"></span><input id="jFee" inputmode="decimal" placeholder="$0"></div>
+      <div class="line" id="jFeeRow"><span id="jFeeLbl"></span><input id="jFee" inputmode="decimal" placeholder="Amount" autocomplete="off"></div>
     </div>
     ${isNew ? '' : '<button class="danger" id="jDel">Delete job</button>'}`,
     sh => {
@@ -323,6 +324,7 @@ function editEntry(id, jobId) {
       read();
       if (e.end_at && new Date(e.end_at) <= new Date(e.start_at)) { toast('End has to be after start'); return; }
       if (e.breaks.some(b => b.end && new Date(b.end) < new Date(b.start))) { toast('A break ends before it starts'); return; }
+      if (e.breaks.some(b => new Date(b.start) < new Date(e.start_at) || (e.end_at && b.end && new Date(b.end) > new Date(e.end_at)))) { toast('Breaks have to be between start and end'); return; }
       S.put('entries', e); closeSheet(); toast(isNew ? 'Entry added' : 'Saved');
     };
     if ($('eDel')) $('eDel').onclick = () => { if (confirm('Delete this entry? This can\'t be undone.')) { S.remove('entries', e.id); closeSheet(); toast('Entry deleted'); } };
@@ -470,7 +472,7 @@ function render() {
   renderLive();
 }
 $('tabs').onclick = e => { const b = e.target.closest('[data-s]'); if (b) show(b.dataset.s); };
-S.onChange(() => { if (!$('sheet').classList.contains('on') || screen !== 'export') render(); });
+S.onChange(() => render());
 
 // ---------- auth + start ----------
 let signup = false;

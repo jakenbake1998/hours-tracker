@@ -111,7 +111,13 @@ h1{font-size:34px;line-height:1.1;font-weight:700;letter-spacing:-.02em;margin:2
 .line:first-child{border-top:0}
 .line>span:first-child{flex:none}
 .line .v{color:var(--muted);text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.line input,.line select{background:none;border:0;color:var(--muted);text-align:right;outline:none;min-width:0;flex:1;width:100%}
+.line input,.line select{background:none;border:0;color:var(--text);text-align:right;text-align-last:right;outline:none;min-width:0;flex:1;width:100%;-webkit-appearance:none;appearance:none}
+.line select{color:var(--link)}
+input::placeholder,textarea::placeholder{color:var(--faint);opacity:1}
+.line.stack{flex-direction:column;align-items:stretch;gap:4px}
+.line.stack>span:first-child{color:var(--muted);font-size:13px}
+.line.stack input{text-align:left;text-align-last:left;font-size:19px;font-weight:600;padding:2px 0}
+input[type=search]{-webkit-appearance:none;appearance:none}
 .line input[type=datetime-local],.line input[type=date]{color:var(--text);text-align:right;flex:none;width:auto;max-width:65%}
 .line textarea{flex:1;background:none;border:0;outline:none;resize:none;min-height:44px}
 .field{width:100%;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:11px 12px;outline:none}
@@ -146,3 +152,4 @@ h1{font-size:34px;line-height:1.1;font-weight:700;letter-spacing:-.02em;margin:2
 .auth .err{color:var(--stop);font-size:14px;min-height:20px;margin:6px 2px}
 .empty{padding:40px 20px;text-align:center;color:var(--muted)}
 .empty b{display:block;color:var(--text);font-size:18px;margin-bottom:6px}
+.ratenote{color:var(--muted);font-size:14px;margin:-6px 4px 14px}

@@ -1,6 +1,6 @@
 // Keeps the app opening with no signal. Data goes straight to Supabase and is never cached here.
-const V = 'hours-v1';
-const SHELL = ['./', 'index.html', 'styles.css?v=1', 'supabase.js', 'importer.js?v=1', 'store.js?v=1', 'app.js?v=1', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
+const V = 'hours-v2';
+const SHELL = ['./', 'index.html', 'styles.css?v=2', 'supabase.js', 'importer.js?v=2', 'store.js?v=2', 'app.js?v=2', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', e => {
