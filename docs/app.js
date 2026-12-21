@@ -39,14 +39,28 @@ function moneyInput(el) {
   el.addEventListener('blur', fmt); fmt();
 }
 // press and hold
+const haptic = (() => { let lab = null; return () => { try {
+  if (navigator.vibrate) { navigator.vibrate(10); return; }
+  if (!lab) { lab = document.createElement('label'); lab.setAttribute('aria-hidden', 'true'); lab.style.cssText = 'position:fixed;left:-200px;top:0;opacity:0;pointer-events:none'; const i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); i.tabIndex = -1; lab.appendChild(i); document.body.appendChild(lab); }
+  lab.click(); } catch (e) {} }; })();
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function holdable(el, onTap, onHold) {
-  let t = null, held = false;
+  // A tap only counts if the press started on this button; a hold is cancelled only by moving the finger.
+  let t = null, held = false, armed = false, x0 = 0, y0 = 0;
   const stop = () => { clearTimeout(t); t = null; };
-  el.addEventListener('pointerdown', () => { held = false; stop(); t = setTimeout(() => { held = true; t = null; navigator.vibrate && navigator.vibrate(10); onHold(); }, 450); });
-  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => el.addEventListener(ev, stop));
+  el.addEventListener('pointerdown', e => { held = false; armed = true; x0 = e.clientX; y0 = e.clientY; stop(); t = setTimeout(() => { held = true; t = null; haptic(); onHold(); }, 450); });
+  el.addEventListener('pointermove', e => { if (armed && Math.hypot(e.clientX - x0, e.clientY - y0) > 12) { stop(); armed = false; } });
+  ['pointerup', 'pointercancel'].forEach(ev => el.addEventListener(ev, stop));
+  el.addEventListener('pointercancel', () => { armed = false; });
   el.addEventListener('contextmenu', e => e.preventDefault());
-  el.addEventListener('click', e => { if (held) { held = false; e.preventDefault(); return; } onTap(); });
+  el.addEventListener('click', e => { const ok = armed || e.detail === 0; armed = false; if (held) { held = false; e.preventDefault(); return; } if (ok) onTap(); });
 }
+// Don't rebuild a page under a finger that is pressing: wait until it lifts (and its click has run).
+let fingerDown = false, renderLater = false, downAt = 0;
+document.addEventListener('pointerdown', () => { fingerDown = true; downAt = Date.now(); if (anims.length) endAnims(); }, true);
+const lift = () => { fingerDown = false; if (renderLater) { renderLater = false; setTimeout(() => render(), 400); } };
+document.addEventListener('pointerup', lift, true); document.addEventListener('pointercancel', lift, true);
+document.addEventListener('visibilitychange', () => { if (fingerDown) lift(); });
 
 // ---------- derived data ----------
 const settings = () => S.data.settings.data || (S.data.settings.data = {});
@@ -107,7 +121,7 @@ function toast(msg, undo) {
 
 // ---------- sheet ----------
 function openSheet(html, bind) {
-  const sh = $('sheet'); sh.onclick = sh.oninput = sh.onchange = null; sh.innerHTML = '<div class="grab"></div>' + html;
+  const sh = $('sheet'); if (!sh.classList.contains('on')) sh.classList.remove('pop'); sh.style.transform = ''; sh.onclick = sh.oninput = sh.onchange = null; sh.innerHTML = '<div class="grab"></div>' + html;
   $('scrim').hidden = false; requestAnimationFrame(() => sh.classList.add('on'));
   bind && bind(sh);
 }
@@ -140,6 +154,8 @@ function row(j, withTag) {
     <button class="stat" data-st="${j.id}" aria-label="Payment status: ${ST[j.status].l}">${ST[j.status].e}</button>
   </div>`;
 }
+let azOn = false;
+const azLetter = c => /^[a-z]/i.test(c) ? c[0].toUpperCase() : '#';
 function renderJobs() {
   const q = $('q').value.trim().toLowerCase();
   const list = M.jobs.filter(j => (filter === 'all' || j.status === filter) && (!q || `${j.client.code} ${j.client.name || ''} ${j.title}`.toLowerCase().includes(q)));
@@ -163,8 +179,12 @@ function renderJobs() {
       groups.forEach(g => g[1].sort((a, b) => b.last.localeCompare(a.last)));
       groups.sort((a, b) => (a[0] === 'Other') - (b[0] === 'Other') || b[1][0].last.localeCompare(a[1][0].last));
     }
-    html = groups.map(([code, js]) => `<div class="group"><div class="ghead">${tag(js[0].client)}${js[0].client.name ? `<span class="nm">${esc(js[0].client.name)}</span>` : ''}<span class="n">${js.length}</span><span class="bar"></span></div><div class="list">${js.map(j => row(j)).join('')}</div></div>`).join('');
+    html = groups.map(([code, js]) => `<div class="group" data-l="${azLetter(code)}"><div class="ghead">${tag(js[0].client)}${js[0].client.name ? `<span class="nm">${esc(js[0].client.name)}</span>` : ''}<span class="n">${js.length}</span><span class="bar"></span></div><div class="list">${js.map(j => row(j)).join('')}</div></div>`).join('');
   }
+  azOn = mode !== 'recent' && !q && list.length > 15;
+  const ls = azOn ? [...new Set(list.map(j => azLetter(j.client.code)))].sort((a, b) => (a === '#') - (b === '#') || a.localeCompare(b)) : [];
+  $('azBar').innerHTML = ls.map(l => `<span data-az="${l}">${l}</span>`).join('');
+  $('azBar').hidden = !(azOn && screen === 'jobs'); $('s-jobs').classList.toggle('azon', azOn);
   $('jobList').innerHTML = html || (M.jobs.length
     ? '<p class="note">No jobs match. Clear the search or pick another filter.</p>'
     : '<div class="empty"><b>No jobs yet</b>Tap + to add one, or import your HoursTracker history in Settings.</div>');
@@ -173,7 +193,7 @@ function renderJobs() {
 $('jobList').onclick = e => {
   if (holdFired) { holdFired = false; return; }
   const s = e.target.closest('[data-st]'); if (s) { e.stopPropagation(); openStatus(s.dataset.st); return; }
-  const r = e.target.closest('[data-j]'); if (r) openJob(r.dataset.j);
+  const r = e.target.closest('[data-j]'); if (r) openJob(r.dataset.j, r);
 };
 $('jobList').onkeydown = e => { if (e.key === 'Enter' && e.target.dataset.j) openJob(e.target.dataset.j); };
 function renderSync() {
@@ -199,7 +219,7 @@ function openStatus(id) {
 }
 
 // ---------- job detail ----------
-function openJob(id) { cur = id; show('job'); }
+function openJob(id, from) { cur = id; show('job', from ? { from } : { dir: 1 }); }
 function renderJob() {
   const j = M.jobs.find(x => x.id === cur); if (!j) { show('jobs'); return; }
   const run = M.running && M.running.job_id === j.id ? M.running : null;
@@ -221,10 +241,10 @@ function renderJob() {
     : `<button class="clockbig hold" id="clockIn">Clock in <span class="more">⋯</span><small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></button><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`}
     </div>
     <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
-    <div class="card notes"><textarea id="jNotes" rows="2" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
+    <div class="card notes"><textarea id="jNotes" rows="1" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
     ${j.entries.length ? [...byMonth.entries()].map(([m, es]) => `<div class="month">${m}<span>${hrs(es.reduce((s, e) => s + I.entryHours(e), 0))}</span></div><div class="list">${es.map(e => entryRow(e)).join('')}</div>`).join('')
       : '<p class="note">No time on this job yet.</p>'}`;
-  $('back').onclick = () => show('jobs');
+  $('back').onclick = () => show('jobs', { back: true });
   $('editJob').onclick = () => editJob(j.id);
   $('jStatus').onclick = () => openStatus(j.id);
   if ($('infoBtn')) $('infoBtn').onclick = () => { infoOpen = !infoOpen; $('infoBox').hidden = !infoOpen; $('infoBtn').classList.toggle('on', infoOpen); };
@@ -308,20 +328,24 @@ function entryRowInner(e, withJob) {
 }
 
 // ---------- clocking ----------
+const future = t => new Date(t) - Date.now() > 15 * 6e4;
 function clockIn(jobId, t) {
   if (M.running) { toast('Already clocked in'); return; }
+  if (future(t)) { toast('That’s in the future'); return; }
   S.put('entries', { id: S.uuid(), job_id: jobId, start_at: t, end_at: null, breaks: [], comment: null });
-  closeSheet(); toast('Clocked in');
+  closeSheet(); toast('Clocked in at ' + fmtT(t)); return true;
 }
 function clockOut(run, t) {
   if (new Date(t) < new Date(run.start_at)) { toast('Clock-out has to be after clock-in'); return; }
+  if (future(t)) { toast('That’s in the future'); return; }
   const breaks = (run.breaks || []).map(b => b.end ? b : { ...b, end: t });
   S.put('entries', { ...run, end_at: t, breaks });
-  closeSheet(); toast(`Clocked out: ${hrs(I.entryHours({ ...run, end_at: t, breaks }))}`);
+  closeSheet(); toast(`Clocked out at ${fmtT(t)} · ${hrs(I.entryHours({ ...run, end_at: t, breaks }))}`);
 }
 function toggleBreak(run, t) {
   const br = [...(run.breaks || [])]; const open = br.findIndex(b => !b.end);
   if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return; }
+  if (future(t)) { toast('That’s in the future'); return; }
   if (open >= 0) { if (new Date(t) < new Date(br[open].start)) { toast('That’s before the break started'); return; } br[open] = { ...br[open], end: t }; }
   else br.push({ start: t, end: null });
   S.put('entries', { ...run, breaks: br }); toast(open >= 0 ? 'Break ended ' + fmtT(t) : 'On break from ' + fmtT(t));
@@ -331,6 +355,12 @@ function otBadge(e) {
   return top > 1 ? `<span class="otb">${mult(top)}</span>` : '';
 }
 // Scroll wheel of times in 15-minute steps (5 when rounding is off), plus a row of days.
+function agoText(x) {
+  const m = Math.round((Date.now() - x) / 6e4), a = Math.abs(m);
+  if (a < 1) return 'right now';
+  const s = a < 60 ? a + ' min' : Math.floor(a / 60) + 'h' + (a % 60 ? ' ' + (a % 60) + 'm' : '');
+  return m > 0 ? s + ' ago' : 'in ' + s;
+}
 function askTime(title, initial, done, back) {
   const st = roundOn() ? 15 : 5, IH = 44;
   let cur = new Date(Math.round(new Date(initial).getTime() / (st * 6e4)) * st * 6e4);
@@ -342,11 +372,13 @@ function askTime(title, initial, done, back) {
   openSheet(`<div class="sheethead"><button id="tCancel">${back ? 'Back' : 'Cancel'}</button><h3>${title}</h3><button id="tOk">Done</button></div>
     <div class="when" id="tWhen"></div>
     <div class="chips days" id="tDays" style="margin:0 -16px 10px">${days.map(x => `<button class="chip" data-day="${+x}">${dayLabel(x)}</button>`).join('')}<label class="chip">Other date…<input type="date" id="tDate"></label></div>
-    <div class="wheelbox"><div class="band"></div><div class="wheel" id="tWheel"><div class="pad"></div>${slots.map(m => `<div class="wi" data-m="${m}">${lab(m)}</div>`).join('')}<div class="pad"></div></div></div>`,
+    <div class="wheelbox"><div class="band"></div><div class="wheel" id="tWheel"><div class="pad"></div>${slots.map(m => `<div class="wi" data-m="${m}">${lab(m)}</div>`).join('')}<div class="pad"></div></div></div>
+    <button class="tgo ${/clock(ed)? in/i.test(title) ? 'go' : /clock out/i.test(title) ? 'stop' : /break/i.test(title) ? 'brk' : ''}" id="tGo"><b id="tGoL"></b><small id="tAgo"></small></button>`,
     sh => {
       const wh = $('tWheel'); let lock = false;
       const show = () => {
         $('tWhen').textContent = fmtWhen(cur.toISOString());
+        $('tGoL').textContent = title + ' ' + fmtT(cur.toISOString()); $('tAgo').textContent = agoText(cur);
         const k = +startOf(cur); sh.querySelectorAll('[data-day]').forEach(b => b.classList.toggle('on', +b.dataset.day === k));
         const mins = cur.getHours() * 60 + cur.getMinutes(); wh.querySelectorAll('.wi').forEach(w => w.classList.toggle('on', +w.dataset.m === mins));
       };
@@ -360,7 +392,7 @@ function askTime(title, initial, done, back) {
       $('tDays').onclick = e => { const b = e.target.closest('[data-day]'); if (!b) return; const x = new Date(+b.dataset.day); x.setHours(cur.getHours(), cur.getMinutes()); cur = x; show(); };
       $('tDate').onchange = () => { const v = $('tDate').value; if (!v) return; const [y, mo, dd] = v.split('-').map(Number); const x = new Date(y, mo - 1, dd, cur.getHours(), cur.getMinutes()); cur = x; show(); };
       $('tCancel').onclick = () => back ? back() : closeSheet();
-      $('tOk').onclick = () => { const v = cur.toISOString(); if (back) done(v); else { closeSheet(); done(v); } };
+      $('tOk').onclick = $('tGo').onclick = () => { const v = cur.toISOString(); if (back) done(v); else { closeSheet(); done(v); } };
       show(); requestAnimationFrame(() => toSlot(false));
     });
 }
@@ -381,7 +413,13 @@ function tick() {
   const run = M.running; if (!run) return;
   const t = clockStr(I.entryHours(run));
   if ($('lClock')) $('lClock').textContent = t;
-  if ($('tBig')) { $('tBig').textContent = t; const ob = (run.breaks || []).find(b => !b.end); $('tSub').textContent = ob ? 'On break since ' + fmtT(ob.start) + ' · in since ' + fmtT(run.start_at) : 'Since ' + fmtT(run.start_at); }
+  if ($('tBig')) {
+    const ob = (run.breaks || []).find(b => !b.end), j = M.jobs.find(x => x.id === run.job_id);
+    const r = j && j.rate && j.billing !== 'none' ? j.rate * (run.ot_rate || 1) : 0;
+    const pay = r ? ' · ' + (j.billing === 'flat' ? 'worth ' : '') + money(r * I.entryHours(run)) : '';
+    $('tBig').textContent = t;
+    $('tSub').textContent = (ob ? 'On break since ' + fmtT(ob.start) + ' · in since ' + fmtT(run.start_at) : 'Since ' + fmtT(run.start_at)) + pay;
+  }
 }
 
 // ---------- edit job ----------
@@ -446,7 +484,7 @@ function editJob(id) {
 // ---------- edit entry ----------
 function editEntry(id, jobId) {
   const isNew = !id;
-  const base = isNew ? (() => { const end = new Date(); end.setSeconds(0, 0); return { id: S.uuid(), job_id: jobId, start_at: new Date(end - 36e5).toISOString(), end_at: end.toISOString(), breaks: [], comment: null }; })()
+  const base = isNew ? (() => { const end = new Date(nowISO()); return { id: S.uuid(), job_id: jobId, start_at: new Date(end - 36e5).toISOString(), end_at: end.toISOString(), breaks: [], comment: null }; })()
     : S.data.entries.find(e => e.id === id);
   const e = { ...base, breaks: (base.breaks || []).map(b => ({ ...b })) };
   const jobs = [...M.jobs].sort((a, b) => b.last.localeCompare(a.last));
@@ -635,13 +673,39 @@ $('settingsBtn').onclick = openSettings;
 $('newJobBtn').onclick = () => editJob(null);
 
 // ---------- navigation ----------
-function show(s) {
+const TABS = ['jobs', 'entries', 'export'], scrollMem = {};
+let anims = [], animT = null;
+function endAnims() {
+  clearTimeout(animT); anims.forEach(a => a.cancel()); anims = [];
+  document.querySelectorAll('.screen.anim, .screen.under').forEach(x => { x.classList.remove('anim', 'under', 'drag'); x.style.transform = ''; });
+}
+function show(s, how) {
+  endAnims();
+  const prev = screen, oldEl = $('s-' + prev), el = $('s-' + s);
+  if (oldEl && prev !== s) scrollMem[prev] = oldEl.scrollTop;
   screen = s;
   document.querySelectorAll('.screen').forEach(x => x.classList.toggle('on', x.id === 's-' + s));
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.s === (s === 'job' ? 'jobs' : s)));
-  render(); $('s-' + s).scrollTop = 0;
+  $('azBar').hidden = !(azOn && s === 'jobs');
+  render();
+  if (prev === s) { if (how && how.top) el.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  el.scrollTop = s === 'job' ? 0 : (scrollMem[s] || 0);
+  if (!how || !oldEl || calm()) return;
+  const ease = 'cubic-bezier(.22,.9,.3,1)', top = how.back ? oldEl : el, under = how.back ? el : oldEl;
+  top.classList.add('anim'); under.classList.add('under'); under.scrollTop = scrollMem[under.id.slice(2)] || under.scrollTop;
+  if (how.from) {
+    const r = how.from.getBoundingClientRect(), b = el.getBoundingClientRect();
+    anims.push(el.animate([{ clipPath: `inset(${r.top - b.top}px ${b.right - r.right}px ${b.bottom - r.bottom}px ${r.left - b.left}px round 14px)`, opacity: .5 },
+      { clipPath: 'inset(0px 0px 0px 0px round 0px)', opacity: 1 }], { duration: 270, easing: ease }));
+  } else {
+    const d = how.back ? -1 : how.dir || 1;
+    anims.push(top.animate(how.back ? [{ transform: `translateX(${how.fromX || 0}px)` }, { transform: 'translateX(100%)' }] : [{ transform: `translateX(${d * 100}%)` }, { transform: 'none' }], { duration: how.back ? 220 : 250, easing: ease, fill: 'forwards' }));
+    anims.push(under.animate(how.back ? [{ transform: 'translateX(-25%)', opacity: .7 }, { transform: 'none', opacity: 1 }] : [{ transform: 'none' }, { transform: `translateX(${-d * 25}%)`, opacity: .7 }], { duration: how.back ? 220 : 250, easing: ease }));
+  }
+  anims[0].onfinish = endAnims; animT = setTimeout(endAnims, 450);
 }
 function render() {
+  if (fingerDown && Date.now() - downAt < 8000 && (screen === 'job' || screen === 'jobs')) { renderLater = true; return; }
   M = model();
   if (screen === 'job' && document.activeElement && document.activeElement.id === 'jNotes') { renderLive(); return; }
   if (screen === 'jobs') renderJobs();
@@ -650,7 +714,13 @@ function render() {
   if (screen === 'export') renderExport();
   renderLive();
 }
-$('tabs').onclick = e => { const b = e.target.closest('[data-s]'); if (b) show(b.dataset.s); };
+$('tabs').onclick = e => {
+  const b = e.target.closest('[data-s]'); if (!b) return; const s = b.dataset.s;
+  if (screen === 'job' && s === 'jobs') { show('jobs', { back: true }); return; }
+  if (screen === s) { show(s, { top: true }); return; }
+  const from = TABS.indexOf(screen === 'job' ? 'jobs' : screen), to = TABS.indexOf(s);
+  show(s, { dir: to > from ? 1 : -1 });
+};
 S.onChange(() => render());
 
 // ---------- auth + start ----------
@@ -684,11 +754,12 @@ async function start() {
 })();
 
 // ---------- swipe an entry: Edit / Delete ----------
-let swOpen = null;
+let swOpen = null; const EDGE = 24;
 function swClose(except) { if (swOpen && swOpen !== except) { swOpen.style.transform = ''; swOpen.parentNode.classList.remove('sl', 'sr'); swOpen = null; } }
 (() => {
   let row = null, x0 = 0, y0 = 0, dx = 0, dir = 0, base = 0;
   document.addEventListener('touchstart', ev => {
+    if (screen === 'job' && ev.touches[0].clientX <= EDGE) return;
     const r = ev.target.closest('.swipe > .entry'); if (!r) { if (!ev.target.closest('.swipe')) swClose(); return; }
     row = r; x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; dx = 0; dir = 0;
     base = swOpen === r ? (r.parentNode.classList.contains('sl') ? 150 : -150) : 0;
@@ -726,19 +797,94 @@ function swClose(except) { if (swOpen && swOpen !== except) { swOpen.style.trans
 // ---------- hold a job for a quick look ----------
 let holdFired = false;
 (() => {
-  let t = null, x0 = 0, y0 = 0;
+  let t = null, x0 = 0, y0 = 0, pr = null;
+  const unpress = () => { if (pr) pr.classList.remove('pressing'); };
   const list = $('jobList');
   list.addEventListener('touchstart', ev => {
     const r = ev.target.closest('[data-j]'); if (!r || ev.target.closest('[data-st]')) return;
     x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; holdFired = false;
-    t = setTimeout(() => { t = null; holdFired = true; setTimeout(() => holdFired = false, 700); getSelection && getSelection().removeAllRanges(); navigator.vibrate && navigator.vibrate(10); jobPeek(r.dataset.j); }, 450);
+    t = setTimeout(() => { t = null; holdFired = true; setTimeout(() => holdFired = false, 700); r.classList.remove('pressing'); getSelection && getSelection().removeAllRanges(); haptic(); jobPeek(r.dataset.j); }, 450);
+    setTimeout(() => t && r.classList.add('pressing'), 120); pr = r;
   }, { passive: true });
-  list.addEventListener('touchmove', ev => { if (t && (Math.abs(ev.touches[0].clientX - x0) > 8 || Math.abs(ev.touches[0].clientY - y0) > 8)) { clearTimeout(t); t = null; } }, { passive: true });
-  list.addEventListener('touchend', () => { if (t) { clearTimeout(t); t = null; } });
+  list.addEventListener('touchmove', ev => { if (t && (Math.abs(ev.touches[0].clientX - x0) > 8 || Math.abs(ev.touches[0].clientY - y0) > 8)) { clearTimeout(t); t = null; unpress(); } }, { passive: true });
+  list.addEventListener('touchend', () => { unpress(); if (t) { clearTimeout(t); t = null; } });
+  list.addEventListener('touchcancel', () => { unpress(); if (t) { clearTimeout(t); t = null; } });
   list.addEventListener('contextmenu', ev => { const r = ev.target.closest('[data-j]'); if (r) { ev.preventDefault(); jobPeek(r.dataset.j); } });
 })();
+// ---------- swipe from the left edge to go back ----------
+(() => {
+  let x0 = 0, y0 = 0, dx = 0, on = false, live = false, t0 = 0;
+  const jo = () => $('s-job'), jb = () => $('s-jobs');
+  document.addEventListener('touchstart', ev => {
+    on = screen === 'job' && ev.touches.length === 1 && ev.touches[0].clientX <= EDGE && $('scrim').hidden;
+    if (on) { x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; dx = 0; live = false; t0 = Date.now(); }
+  }, { passive: true });
+  document.addEventListener('touchmove', ev => {
+    if (!on) return;
+    const mx = ev.touches[0].clientX - x0, my = ev.touches[0].clientY - y0;
+    if (!live) {
+      if (Math.abs(mx) < 6 && Math.abs(my) < 6) return;
+      if (mx < Math.abs(my)) { on = false; return; }
+      live = true; endAnims(); jb().classList.add('under'); jb().scrollTop = scrollMem.jobs || 0; jo().classList.add('anim', 'drag');
+    }
+    ev.preventDefault(); dx = Math.max(0, mx);
+    const w = jo().offsetWidth; jo().style.transform = `translateX(${dx}px)`; jb().style.transform = `translateX(${(dx / w - 1) * 25}%)`;
+  }, { passive: false });
+  const end = () => {
+    if (!on || !live) { on = false; return; } on = false; live = false;
+    const a = jo(), b = jb(), w = a.offsetWidth, v = dx / Math.max(1, Date.now() - t0), go = dx > w * .35 || (v > .45 && dx > 40);
+    if (go) { b.classList.remove('under'); a.classList.remove('anim', 'drag'); a.style.transform = b.style.transform = ''; show('jobs', { back: true, fromX: dx }); return; }
+    const k = a.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+    b.animate([{ transform: `translateX(${(dx / w - 1) * 25}%)` }, { transform: 'translateX(-25%)' }], { duration: 180, easing: 'ease-out' });
+    a.style.transform = ''; b.style.transform = 'translateX(-25%)';
+    let fin = false; const done = () => { if (fin) return; fin = true; a.classList.remove('anim', 'drag'); b.classList.remove('under'); b.style.transform = ''; };
+    k.onfinish = done; setTimeout(done, 300);
+  };
+  document.addEventListener('touchend', end); document.addEventListener('touchcancel', end);
+})();
+
+// ---------- A-Z strip on Jobs ----------
+(() => {
+  const bar = $('azBar'); let last = '';
+  const go = y => {
+    const r = bar.getBoundingClientRect(), el = document.elementFromPoint(r.left + r.width / 2, Math.max(r.top + 1, Math.min(r.bottom - 1, y)));
+    const l = el && el.dataset && el.dataset.az; if (!l || l === last) return; last = l; haptic();
+    const g = [...document.querySelectorAll('#jobList .group')].find(x => x.dataset.l === l); if (!g) return;
+    const s = $('s-jobs'); s.scrollTop += g.getBoundingClientRect().top - s.getBoundingClientRect().top - 4;
+  };
+  bar.addEventListener('touchstart', ev => { ev.preventDefault(); last = ''; bar.classList.add('act'); go(ev.touches[0].clientY); }, { passive: false });
+  bar.addEventListener('touchmove', ev => { ev.preventDefault(); go(ev.touches[0].clientY); }, { passive: false });
+  bar.addEventListener('touchend', () => bar.classList.remove('act'));
+  bar.addEventListener('click', ev => { last = ''; go(ev.clientY); });
+})();
+
+// ---------- pull a card down to close it ----------
+(() => {
+  const sh = $('sheet'); let y0 = 0, dy = 0, ok = false, drag = false, t0 = 0, swallow = false;
+  sh.addEventListener('touchstart', ev => {
+    ok = sh.classList.contains('on') && (ev.target.closest('.grab') || (sh.scrollTop <= 0 && !ev.target.closest('.wheel, .chips, textarea, input, select, .swipe')));
+    y0 = ev.touches[0].clientY; dy = 0; drag = false; t0 = Date.now();
+  }, { passive: true });
+  sh.addEventListener('touchmove', ev => {
+    if (!ok) return; const m = ev.touches[0].clientY - y0;
+    if (!drag) { if (m < -6) { ok = false; return; } if (m < 8) return; drag = true; sh.classList.remove('pop'); sh.style.transition = 'none'; }
+    ev.preventDefault(); dy = Math.max(0, m); sh.style.transform = `translateY(${dy}px)`;
+    $('scrim').style.opacity = String(Math.max(.2, 1 - dy / 400));
+  }, { passive: false });
+  const end = () => {
+    if (!drag) return; drag = false; ok = false; swallow = true; setTimeout(() => swallow = false, 300);
+    sh.style.transition = ''; $('scrim').style.opacity = '';
+    const v = dy / Math.max(1, Date.now() - t0);
+    sh.style.transform = '';
+    if (dy > 110 || (v > .5 && dy > 30)) closeSheet();
+  };
+  sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end);
+  sh.addEventListener('click', ev => { if (swallow) { ev.stopPropagation(); ev.preventDefault(); } }, true);
+})();
+
 function jobPeek(id) {
   const j = M.jobs.find(x => x.id === id); if (!j) return;
+
   const run = M.running && M.running.job_id === j.id;
   const recent = j.entries.slice(0, 5);
   const big = j.billing === 'flat' ? ['Fee', j.fee != null ? money(j.fee) : '—'] : j.billing === 'hourly' ? ['Earned', j.rate ? money(Math.round(j.earned)) : '—'] : ['Pay', 'None'];
@@ -749,10 +895,11 @@ function jobPeek(id) {
     ${j.notes ? `<div class="pnote">${esc(j.notes)}</div>` : ''}
     <div class="month">${recent.length ? 'Recent time' : 'No time yet'}</div>
     ${recent.length ? `<div class="list">${recent.map(e => entryRowInner(e)).join('')}</div>` : ''}
-    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<button class="btn2" id="pOpen2" disabled>Clocked in</button>' : M.running ? '' : '<button class="btn2 go" id="pIn">Clock in</button>'}</div>
+    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<button class="btn2" id="pOpen2" disabled>Clocked in</button>' : M.running ? '' : '<button class="btn2 go hold" id="pIn">Clock in <span class="more">⋯</span></button>'}</div>
   </div>`, sh => {
+    sh.classList.add('pop');
     $('pOpen').onclick = () => { closeSheet(); openJob(j.id); };
-    if ($('pIn')) $('pIn').onclick = () => { clockIn(j.id, nowISO()); closeSheet(); openJob(j.id); };
+    if ($('pIn')) holdable($('pIn'), () => { if (clockIn(j.id, nowISO())) openJob(j.id); }, () => askTime('Clock in at', nowISO(), t => { if (clockIn(j.id, t)) openJob(j.id); }));
     sh.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { closeSheet(); openJob(j.id); });
   });
 }
@@ -771,4 +918,3 @@ addEventListener('load', () => setTimeout(vpKick, 50)); addEventListener('pagesh
 document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => { vpCheck(); vpKick(); }, 50); });
 
 document.addEventListener('touchmove', e => { if (!e.target.closest || !e.target.closest('.screen, .sheet, .wheel, .chips, .days, textarea')) e.preventDefault(); }, { passive: false });
-
