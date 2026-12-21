@@ -99,7 +99,11 @@ let filter = 'all', cur = null, screen = 'jobs', timerInt = null;
 const xs = { times: true, breaks: true, comments: true, overtime: true, earnings: false, csv: true };
 let xJobs = new Set(), xRange = 'all';
 
-function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2200); }
+function toast(msg, undo) {
+  const t = $('toast'); t.textContent = msg; t.hidden = false; t.onclick = null;
+  if (undo) { const b = document.createElement('button'); b.className = 'undo'; b.textContent = 'Undo'; t.appendChild(b); t.onclick = () => { t.hidden = true; undo(); }; }
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, undo ? 5000 : 2200);
+}
 
 // ---------- sheet ----------
 function openSheet(html, bind) {
@@ -167,6 +171,7 @@ function renderJobs() {
   renderLive(); renderSync();
 }
 $('jobList').onclick = e => {
+  if (holdFired) { holdFired = false; return; }
   const s = e.target.closest('[data-st]'); if (s) { e.stopPropagation(); openStatus(s.dataset.st); return; }
   const r = e.target.closest('[data-j]'); if (r) openJob(r.dataset.j);
 };
@@ -209,15 +214,15 @@ function renderJob() {
     ${factsHtml(j)}
     <div class="clockarea">
     ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>
-      <button class="clockbig stop hold" id="clockOut">Clock out<small>hold to pick the time</small></button>
-      <div class="btnrow"><button class="btn2 brkbtn hold" id="breakBtn">${onBreak ? 'End break' : 'Start break'} <span class="more">⋯</span></button><button class="btn2" id="clockOutAt">Clock out at…</button></div>
+      <button class="clockbig stop hold" id="clockOut">Clock out <span class="more">⋯</span><small>hold to pick the time</small></button>
+      <div class="btnrow one"><button class="btn2 brkbtn hold" id="breakBtn">${onBreak ? 'End break' : 'Start break'} <span class="more">⋯</span></button></div>
       <div class="btnrow"><button class="btn2 sm" id="adjustIn">Change clock-in</button>${onBreak ? '<button class="btn2 sm" id="adjustBrk">Change break start</button>' : `<button class="btn2 sm" id="addEntry2">Add entry</button>`}</div>`
     : otherRun ? `<p class="note">You're clocked in on ${esc(otherRun.title)}. Clock out there first.</p><button class="btn2" style="width:100%" id="goRun">Go to ${esc(otherRun.title)}</button>`
-    : `<button class="clockbig hold" id="clockIn">Clock in<small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></button><div class="btnrow"><button class="btn2" id="clockInAt">Clock in at…</button><button class="btn2" id="addEntry">Add entry</button></div>`}
+    : `<button class="clockbig hold" id="clockIn">Clock in <span class="more">⋯</span><small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></button><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`}
     </div>
     <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
     <div class="card notes"><textarea id="jNotes" rows="2" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
-    ${j.entries.length ? [...byMonth.entries()].map(([m, es]) => `<div class="month">${m}<span>${hrs(es.reduce((s, e) => s + I.entryHours(e), 0))}</span></div><div class="list">${es.map(entryRow).join('')}</div>`).join('')
+    ${j.entries.length ? [...byMonth.entries()].map(([m, es]) => `<div class="month">${m}<span>${hrs(es.reduce((s, e) => s + I.entryHours(e), 0))}</span></div><div class="list">${es.map(e => entryRow(e)).join('')}</div>`).join('')
       : '<p class="note">No time on this job yet.</p>'}`;
   $('back').onclick = () => show('jobs');
   $('editJob').onclick = () => editJob(j.id);
@@ -231,14 +236,12 @@ function renderJob() {
   if ($('clockIn')) {
     const pickIn = () => askTime('Clock in at', nowISO(), t => clockIn(j.id, t));
     holdable($('clockIn'), () => clockIn(j.id, nowISO()), pickIn);
-    $('clockInAt').onclick = pickIn;
     $('addEntry').onclick = () => editEntry(null, j.id);
   }
   if ($('goRun')) $('goRun').onclick = () => openJob(otherRun.id);
   if (run) {
     const pickOut = () => askTime('Clock out at', nowISO(), t => clockOut(run, t));
     holdable($('clockOut'), () => clockOut(run, nowISO()), pickOut);
-    $('clockOutAt').onclick = pickOut;
     holdable($('breakBtn'), () => toggleBreak(run, nowISO()), () => askTime(onBreak ? 'End break at' : 'Start break at', nowISO(), t => toggleBreak(run, t)));
     $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => {
       if ((run.breaks || []).some(b => new Date(b.start) < new Date(t))) { toast('That’s after a break started'); return; }
@@ -292,6 +295,10 @@ function rateNotes(j) {
 function grow(t) { if (!t) return; t.style.height = 'auto'; t.style.height = Math.max(44, t.scrollHeight) + 'px'; }
 function saveNotes(id, v) { const j = S.data.jobs.find(x => x.id === id); if (!j) return; const n = v.trim() || null; if ((j.notes || null) !== n) S.put('jobs', { ...j, notes: n }); }
 function entryRow(e, withJob) {
+  const acts = `<button class="sa ed" data-sed="${e.id}">Edit</button><button class="sa del" data-sdel="${e.id}">Delete</button>`;
+  return `<div class="swipe"><div class="acts l">${acts}</div><div class="acts r">${acts}</div>${entryRowInner(e, withJob)}</div>`;
+}
+function entryRowInner(e, withJob) {
   const jj = M.jobs.find(x => x.id === e.job_id); const j = withJob ? jj : null; const em = entryMoney(e, jj);
   const nb = (e.breaks || []).length;
   return `<button class="entry ${e.end_at ? '' : 'running'}" data-e="${e.id}"><div>
@@ -675,11 +682,93 @@ async function start() {
   const s = await S.session();
   if (s) start(); else { $('auth').hidden = false; }
 })();
+
+// ---------- swipe an entry: Edit / Delete ----------
+let swOpen = null;
+function swClose(except) { if (swOpen && swOpen !== except) { swOpen.style.transform = ''; swOpen.parentNode.classList.remove('sl', 'sr'); swOpen = null; } }
+(() => {
+  let row = null, x0 = 0, y0 = 0, dx = 0, dir = 0, base = 0;
+  document.addEventListener('touchstart', ev => {
+    const r = ev.target.closest('.swipe > .entry'); if (!r) { if (!ev.target.closest('.swipe')) swClose(); return; }
+    row = r; x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; dx = 0; dir = 0;
+    base = swOpen === r ? (r.parentNode.classList.contains('sl') ? 150 : -150) : 0;
+    swClose(r); r.style.transition = 'none';
+  }, { passive: true });
+  document.addEventListener('touchmove', ev => {
+    if (!row) return;
+    const mx = ev.touches[0].clientX - x0, my = ev.touches[0].clientY - y0;
+    if (!dir) { if (Math.abs(mx) < 8 && Math.abs(my) < 8) return; dir = Math.abs(mx) > Math.abs(my) ? 1 : -1; }
+    if (dir < 0) { row = null; return; }
+    ev.preventDefault(); dx = Math.max(-170, Math.min(170, base + mx));
+    row.parentNode.classList.toggle('sl', dx > 0); row.parentNode.classList.toggle('sr', dx < 0);
+    row.style.transform = `translateX(${dx}px)`;
+  }, { passive: false });
+  document.addEventListener('touchend', () => {
+    if (!row) return; const r = row; row = null; r.style.transition = '';
+    if (dir !== 1) return;
+    r.dataset.swiped = '1'; setTimeout(() => delete r.dataset.swiped, 350);
+    if (Math.abs(dx) > 60) { r.style.transform = `translateX(${dx > 0 ? 150 : -150}px)`; swOpen = r; }
+    else { r.style.transform = ''; r.parentNode.classList.remove('sl', 'sr'); if (swOpen === r) swOpen = null; }
+  });
+  document.addEventListener('click', ev => {
+    const r = ev.target.closest('.swipe > .entry');
+    if (r && (r.dataset.swiped || swOpen === r)) { ev.stopPropagation(); ev.preventDefault(); if (!r.dataset.swiped) swClose(); return; }
+    const ed = ev.target.closest('[data-sed]'), del = ev.target.closest('[data-sdel]');
+    if (ed) { ev.stopPropagation(); swClose(); editEntry(ed.dataset.sed); }
+    if (del) {
+      ev.stopPropagation(); swClose();
+      const e = S.data.entries.find(x => x.id === del.dataset.sdel); if (!e) return;
+      S.remove('entries', e.id); toast('Entry deleted', () => { S.put('entries', e); toast('Entry restored'); });
+    }
+  }, true);
+})();
+
+// ---------- hold a job for a quick look ----------
+let holdFired = false;
+(() => {
+  let t = null, x0 = 0, y0 = 0;
+  const list = $('jobList');
+  list.addEventListener('touchstart', ev => {
+    const r = ev.target.closest('[data-j]'); if (!r || ev.target.closest('[data-st]')) return;
+    x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; holdFired = false;
+    t = setTimeout(() => { t = null; holdFired = true; setTimeout(() => holdFired = false, 700); getSelection && getSelection().removeAllRanges(); navigator.vibrate && navigator.vibrate(10); jobPeek(r.dataset.j); }, 450);
+  }, { passive: true });
+  list.addEventListener('touchmove', ev => { if (t && (Math.abs(ev.touches[0].clientX - x0) > 8 || Math.abs(ev.touches[0].clientY - y0) > 8)) { clearTimeout(t); t = null; } }, { passive: true });
+  list.addEventListener('touchend', () => { if (t) { clearTimeout(t); t = null; } });
+  list.addEventListener('contextmenu', ev => { const r = ev.target.closest('[data-j]'); if (r) { ev.preventDefault(); jobPeek(r.dataset.j); } });
+})();
+function jobPeek(id) {
+  const j = M.jobs.find(x => x.id === id); if (!j) return;
+  const run = M.running && M.running.job_id === j.id;
+  const recent = j.entries.slice(0, 5);
+  const big = j.billing === 'flat' ? ['Fee', j.fee != null ? money(j.fee) : '—'] : j.billing === 'hourly' ? ['Earned', j.rate ? money(Math.round(j.earned)) : '—'] : ['Pay', 'None'];
+  openSheet(`<div class="peek">
+    ${tag(j.client)}<h3 class="ptitle">${esc(j.title)}</h3>
+    <div class="facts strip" style="--n:3"><div><small>${big[0]}</small><b>${big[1]}</b></div><div><small>Hours</small><b>${hrs(j.hours)}</b></div><div><small>Real rate</small><b>${j.perHr ? money(Math.round(j.perHr)) + '/h' : '—'}</b></div></div>
+    <div class="pstat">${ST[j.status].e}&nbsp; ${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}${j.billing === 'flat' && j.rate && j.hours ? ` · worth ${money(Math.round(j.worth))} at your rate` : ''}</div>
+    ${j.notes ? `<div class="pnote">${esc(j.notes)}</div>` : ''}
+    <div class="month">${recent.length ? 'Recent time' : 'No time yet'}</div>
+    ${recent.length ? `<div class="list">${recent.map(e => entryRowInner(e)).join('')}</div>` : ''}
+    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<button class="btn2" id="pOpen2" disabled>Clocked in</button>' : M.running ? '' : '<button class="btn2 go" id="pIn">Clock in</button>'}</div>
+  </div>`, sh => {
+    $('pOpen').onclick = () => { closeSheet(); openJob(j.id); };
+    if ($('pIn')) $('pIn').onclick = () => { clockIn(j.id, nowISO()); closeSheet(); openJob(j.id); };
+    sh.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { closeSheet(); openJob(j.id); });
+  });
+}
+
 })();
 // iOS home-screen apps sometimes start with the screen measured one status bar short, leaving
 // the bottom strip blank until the first scroll. While that's happening, drop the tab bar's
 // home-indicator padding so it sits at the bottom of what iOS actually draws.
 function vpCheck() { const st = navigator.standalone || matchMedia('(display-mode: standalone)').matches; document.documentElement.classList.toggle('vpbug', !!st && screen.height - innerHeight > 40 && Math.abs(screen.height - innerHeight) < 120); }
+function vpKick() {
+  // iOS home-screen bug: the page is drawn 62pt short at launch until the document scrolls once. Nudge it.
+  window.scrollTo(0, 1); requestAnimationFrame(() => { window.scrollTo(0, 0); setTimeout(vpCheck, 80); });
+}
 vpCheck(); addEventListener('resize', vpCheck); visualViewport && visualViewport.addEventListener('resize', vpCheck);
+addEventListener('load', () => setTimeout(vpKick, 50)); addEventListener('pageshow', () => setTimeout(vpKick, 50));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(() => { vpCheck(); vpKick(); }, 50); });
 
 document.addEventListener('touchmove', e => { if (!e.target.closest || !e.target.closest('.screen, .sheet, .wheel, .chips, .days, textarea')) e.preventDefault(); }, { passive: false });
+
