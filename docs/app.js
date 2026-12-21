@@ -207,21 +207,23 @@ function renderJob() {
     ${tag(j.client)}
     <div class="dtitle">${esc(j.title)}</div>
     ${factsHtml(j)}
-    ${rateNotes(j)}
-    <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
-    <div class="card notes"><textarea id="jNotes" rows="2" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
+    <div class="clockarea">
     ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>
-      <button class="clockbig stop" id="clockOut">Clock out</button>
-      <div class="btnrow"><button class="btn2 hold" id="breakBtn">${onBreak ? 'End break' : 'Start break'}</button><button class="btn2" id="clockOutAt">Clock out at…</button></div>
-      <p class="hint">Hold Clock out or the break button to pick the time.</p>
-      <div class="btnrow" style="grid-template-columns:1fr"><button class="btn2" id="adjustIn">Change clock-in time</button></div>`
+      <button class="clockbig stop hold" id="clockOut">Clock out<small>hold to pick the time</small></button>
+      <div class="btnrow"><button class="btn2 brkbtn hold" id="breakBtn">${onBreak ? 'End break' : 'Start break'} <span class="more">⋯</span></button><button class="btn2" id="clockOutAt">Clock out at…</button></div>
+      <div class="btnrow"><button class="btn2 sm" id="adjustIn">Change clock-in</button>${onBreak ? '<button class="btn2 sm" id="adjustBrk">Change break start</button>' : `<button class="btn2 sm" id="addEntry2">Add entry</button>`}</div>`
     : otherRun ? `<p class="note">You're clocked in on ${esc(otherRun.title)}. Clock out there first.</p><button class="btn2" style="width:100%" id="goRun">Go to ${esc(otherRun.title)}</button>`
     : `<button class="clockbig hold" id="clockIn">Clock in<small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></button><div class="btnrow"><button class="btn2" id="clockInAt">Clock in at…</button><button class="btn2" id="addEntry">Add entry</button></div>`}
+    </div>
+    <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
+    <div class="card notes"><textarea id="jNotes" rows="2" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
     ${j.entries.length ? [...byMonth.entries()].map(([m, es]) => `<div class="month">${m}<span>${hrs(es.reduce((s, e) => s + I.entryHours(e), 0))}</span></div><div class="list">${es.map(entryRow).join('')}</div>`).join('')
       : '<p class="note">No time on this job yet.</p>'}`;
   $('back').onclick = () => show('jobs');
   $('editJob').onclick = () => editJob(j.id);
   $('jStatus').onclick = () => openStatus(j.id);
+  if ($('infoBtn')) $('infoBtn').onclick = () => { infoOpen = !infoOpen; $('infoBox').hidden = !infoOpen; $('infoBtn').classList.toggle('on', infoOpen); };
+  if ($('addEntry2')) $('addEntry2').onclick = () => editEntry(null, j.id);
   $('s-job').querySelectorAll('[data-e]').forEach(b => b.onclick = () => editEntry(b.dataset.e));
   const nt = $('jNotes'); grow(nt);
   nt.oninput = () => { grow(nt); clearTimeout(nt.t); nt.t = setTimeout(() => saveNotes(j.id, nt.value), 700); };
@@ -238,19 +240,34 @@ function renderJob() {
     holdable($('clockOut'), () => clockOut(run, nowISO()), pickOut);
     $('clockOutAt').onclick = pickOut;
     holdable($('breakBtn'), () => toggleBreak(run, nowISO()), () => askTime(onBreak ? 'End break at' : 'Start break at', nowISO(), t => toggleBreak(run, t)));
-    $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => S.put('entries', { ...run, start_at: t }));
+    $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => {
+      if ((run.breaks || []).some(b => new Date(b.start) < new Date(t))) { toast('That’s after a break started'); return; }
+      if (new Date(t) > new Date()) { toast('That’s in the future'); return; }
+      S.put('entries', { ...run, start_at: t }); toast('Clocked in at ' + fmtT(t)); });
+    if ($('adjustBrk')) $('adjustBrk').onclick = () => {
+      const bi = run.breaks.findIndex(b => !b.end);
+      askTime('Break started at', run.breaks[bi].start, t => {
+        if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return; }
+        if (new Date(t) > new Date()) { toast('That’s in the future'); return; }
+        if (run.breaks.some((b, i) => i !== bi && b.end && new Date(b.end) > new Date(t))) { toast('That overlaps an earlier break'); return; }
+        const br = run.breaks.map((b, i) => i === bi ? { ...b, start: t } : b);
+        S.put('entries', { ...run, breaks: br }); toast('Break started ' + fmtT(t)); });
+    };
   }
   tick();
 }
+let infoOpen = false;
 function factsHtml(j) {
   const c = (l, v, cls) => `<div class="${cls || ''}"><small>${l}</small><b>${v}</b></div>`;
   const R = v => v == null ? '—' : money(Math.round(v));
   const cells = j.billing === 'flat'
-    ? [c('Fee (actual)', j.fee != null ? money(j.fee) : '—', 'big'), c('Tracked at your rate', j.rate ? R(j.worth) : '<span class="set">Set rate in Edit</span>', 'big'), c('Hours', hrs(j.hours)), c('Real rate', j.perHr ? money(Math.round(j.perHr)) + '/h' : '—')]
+    ? [c('Fee', j.fee != null ? money(j.fee) : '—'), c('Your rate', j.rate ? R(j.worth) : '<span class="set">Set in Edit</span>'), c('Hours', hrs(j.hours)), c('Real rate', j.perHr ? money(Math.round(j.perHr)) + '/h' : '—')]
     : j.billing === 'hourly'
-    ? [c('Earned', j.rate ? R(j.earned) : '—', 'big'), c('Rate', j.rate ? money(j.rate) + '/h' : '—', 'big'), c('Hours', hrs(j.hours)), c('Overtime', j.otHours ? hrs(j.otHours) : '—')]
+    ? [c('Earned', j.rate ? R(j.earned) : '—'), c('Rate', j.rate ? money(j.rate) + '/h' : '—'), c('Hours', hrs(j.hours)), c('Overtime', j.otHours ? hrs(j.otHours) : '—')]
     : [c('Hours', hrs(j.hours)), c('Pay', 'None')];
-  return `<div class="facts f${cells.length}">${cells.join('')}</div>`;
+  const info = rateNotes(j);
+  return `<div class="facts strip${info ? ' hasinfo' : ''}" style="--n:${cells.length}">${cells.join('')}${info ? `<button id="infoBtn" class="info${infoOpen ? ' on' : ''}" aria-label="Rate details">i</button>` : ''}</div>` +
+    (info ? `<div id="infoBox"${infoOpen ? '' : ' hidden'}>${info}</div>` : '');
 }
 function entryMoney(e, j) {
   if (!j) return null;
@@ -357,7 +374,7 @@ function tick() {
   const run = M.running; if (!run) return;
   const t = clockStr(I.entryHours(run));
   if ($('lClock')) $('lClock').textContent = t;
-  if ($('tBig')) { $('tBig').textContent = t; const ob = (run.breaks || []).some(b => !b.end); $('tSub').textContent = (ob ? 'On break. ' : '') + 'Since ' + fmtT(run.start_at); }
+  if ($('tBig')) { $('tBig').textContent = t; const ob = (run.breaks || []).find(b => !b.end); $('tSub').textContent = ob ? 'On break since ' + fmtT(ob.start) + ' · in since ' + fmtT(run.start_at) : 'Since ' + fmtT(run.start_at); }
 }
 
 // ---------- edit job ----------
@@ -664,3 +681,5 @@ async function start() {
 // home-indicator padding so it sits at the bottom of what iOS actually draws.
 function vpCheck() { const st = navigator.standalone || matchMedia('(display-mode: standalone)').matches; document.documentElement.classList.toggle('vpbug', !!st && screen.height - innerHeight > 40 && Math.abs(screen.height - innerHeight) < 120); }
 vpCheck(); addEventListener('resize', vpCheck); visualViewport && visualViewport.addEventListener('resize', vpCheck);
+
+document.addEventListener('touchmove', e => { if (!e.target.closest || !e.target.closest('.screen, .sheet, .wheel, .chips, .days, textarea')) e.preventDefault(); }, { passive: false });
