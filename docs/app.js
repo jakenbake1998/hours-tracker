@@ -22,29 +22,81 @@ const pad = n => String(n).padStart(2, '0');
 const toInput = s => { const x = d(s); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T${pad(x.getHours())}:${pad(x.getMinutes())}`; };
 const fromInput = v => v ? new Date(v).toISOString() : null;
 const dayKey = x => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
-const nowISO = () => { const x = new Date(); x.setSeconds(0, 0); return x.toISOString(); };
+const QMS = 15 * 6e4;
+const roundOn = () => settings().round15 !== false;
+const snapQ = t => new Date(Math.round(new Date(t).getTime() / QMS) * QMS);
+const nowISO = () => { const x = new Date(); x.setSeconds(0, 0); return (roundOn() ? snapQ(x) : x).toISOString(); };
+const dayLabel = x => { const a = new Date(x); a.setHours(0, 0, 0, 0); const t = new Date(); t.setHours(0, 0, 0, 0); const n = Math.round((a - t) / 864e5);
+  return n === 0 ? 'Today' : n === -1 ? 'Yesterday' : n === 1 ? 'Tomorrow' : a.toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric' }); };
+const fmtWhen = s => `${dayLabel(s)}, ${fmtT(s)}`;
+const num = v => { const x = parseFloat(String(v ?? '').replace(/[$,x×\s]/gi, '')); return isNaN(x) ? null : x; };
+const mult = m => (Math.round(m * 100) / 100) + 'x';
+// money fields always show a $ in front
+function moneyInput(el) {
+  if (!el) return;
+  const fmt = () => { const v = num(el.value); el.value = v == null ? '' : '$' + v.toLocaleString('en-US', { maximumFractionDigits: 2 }); };
+  el.addEventListener('input', () => { const raw = el.value.replace(/[^0-9.]/g, ''); el.value = raw ? '$' + raw : ''; });
+  el.addEventListener('blur', fmt); fmt();
+}
+// press and hold
+function holdable(el, onTap, onHold) {
+  let t = null, held = false;
+  const stop = () => { clearTimeout(t); t = null; };
+  el.addEventListener('pointerdown', () => { held = false; stop(); t = setTimeout(() => { held = true; t = null; navigator.vibrate && navigator.vibrate(10); onHold(); }, 450); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => el.addEventListener(ev, stop));
+  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('click', e => { if (held) { held = false; e.preventDefault(); return; } onTap(); });
+}
 
 // ---------- derived data ----------
 const settings = () => S.data.settings.data || (S.data.settings.data = {});
 function setSetting(k, v) { const st = { id: 1, data: { ...settings(), [k]: v } }; S.put('settings', st); }
 const clientOf = j => S.data.clients.find(c => c.id === j.client_id) || { code: 'Other', color: '#8B919C' };
+// Overtime: daily tiers per job (e.g. after 10h 1.5x, after 12h 2x) plus a manual rate on any entry (rush, weekend).
+const OT_DEF = { auto: true, after1: 10, rate1: 1.5, after2: 12, rate2: 2 };
+function tiersOf(j) {
+  const o = j.overtime; if (!o || !o.auto) return [[0, 1]];
+  const t = [[0, 1]];
+  if (o.after1 != null && o.rate1 > 1) t.push([+o.after1, +o.rate1]);
+  if (o.after2 != null && o.rate2 > 1 && (o.after1 == null || +o.after2 > +o.after1)) t.push([+o.after2, +o.rate2]);
+  return t;
+}
+function payParts(j, es) {
+  const tiers = tiersOf(j), used = {}, per = {}; let W = 0; const ot = {};
+  for (const e of [...es].sort((a, b) => a.start_at.localeCompare(b.start_at))) {
+    const h = I.entryHours(e); const k = dayKey(d(e.start_at)); const before = used[k] || 0; used[k] = before + h;
+    const parts = [];
+    for (let i = 0; i < tiers.length; i++) {
+      const lo = Math.max(before, tiers[i][0]), hi = Math.min(before + h, i + 1 < tiers.length ? tiers[i + 1][0] : Infinity);
+      if (hi > lo) parts.push([hi - lo, Math.max(tiers[i][1], +e.ot_rate || 1)]);
+    }
+    per[e.id] = parts;
+    for (const [ph, m] of parts) { W += ph * m; if (m > 1) ot[m] = (ot[m] || 0) + ph; }
+  }
+  return { W, ot, per };
+}
+const otText = ot => Object.entries(ot).sort((a, b) => a[0] - b[0]).map(([m, h]) => `${hrs(h)} at ${mult(+m)}`).join(', ');
 function model() {
   const byJob = {};
   for (const e of S.data.entries) (byJob[e.job_id] ??= []).push(e);
+  const parts = {};
   const jobs = S.data.jobs.map(j => {
     const es = (byJob[j.id] || []).sort((a, b) => b.start_at.localeCompare(a.start_at));
     const hours = es.reduce((s, e) => s + I.entryHours(e), 0);
-    const earned = j.billing === 'flat' ? j.fee : j.billing === 'hourly' && j.rate ? j.rate * hours : null;
-    return { ...j, client: clientOf(j), entries: es, hours, last: es[0]?.start_at || j.created_at, earned, perHr: earned && hours ? earned / hours : null };
+    const P = payParts(j, es); Object.assign(parts, P.per);
+    const otHours = Object.values(P.ot).reduce((s, h) => s + h, 0);
+    const worth = j.rate ? j.rate * P.W : null;
+    const earned = j.billing === 'flat' ? j.fee : j.billing === 'hourly' && j.rate ? worth : null;
+    return { ...j, client: clientOf(j), entries: es, hours, last: es[0]?.start_at || j.created_at || '', earned, perHr: earned && hours ? earned / hours : null, worth, ot: P.ot, otHours };
   });
   const running = S.data.entries.find(e => !e.end_at) || null;
-  return { jobs, running };
+  return { jobs, running, parts };
 }
 let M = model();
 
 // ---------- UI state ----------
 let filter = 'all', cur = null, screen = 'jobs', timerInt = null;
-const xs = { times: true, breaks: true, comments: true, earnings: false, csv: true };
+const xs = { times: true, breaks: true, comments: true, overtime: true, earnings: false, csv: true };
 let xJobs = new Set(), xRange = 'all';
 
 function toast(msg) { const t = $('toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2200); }
@@ -133,12 +185,12 @@ function openStatus(id) {
   openSheet(`<h3>${esc(j.title)}</h3>` + Object.entries(ST).map(([k, v]) =>
     `<button class="opt ${j.status === k ? 'on' : ''}" data-set="${k}"><span class="e">${v.e}</span><span class="l">${v.l}${v.s ? `<small>${v.s}</small>` : ''}</span></button>` +
     (k === 'partial' ? `<div class="left">Still owed <input class="money" inputmode="decimal" id="leftIn" placeholder="$ optional" value="${j.owed_left ?? ''}"></div>` : '')).join(''),
-    sh => sh.onclick = e => {
+    sh => { moneyInput($('leftIn')); sh.onclick = e => {
       const b = e.target.closest('[data-set]'); if (!b) return;
       const v = parseFloat(($('leftIn').value || '').replace(/[$,]/g, ''));
       S.put('jobs', { ...j, status: b.dataset.set, owed_left: b.dataset.set === 'partial' && !isNaN(v) ? v : null });
       closeSheet(); toast(`Marked ${ST[b.dataset.set].e} ${ST[b.dataset.set].l.toLowerCase()}`);
-    });
+    }; });
 }
 
 // ---------- job detail ----------
@@ -151,49 +203,84 @@ function renderJob() {
   const byMonth = new Map();
   for (const e of j.entries) { const k = d(e.start_at).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); if (!byMonth.has(k)) byMonth.set(k, []); byMonth.get(k).push(e); }
   $('s-job').innerHTML = `
-    <div class="nav"><button id="back">‹ Jobs</button><button id="editJob">Edit</button></div>
+    <div class="nav"><button id="back"><svg viewBox="0 0 12 20" width="12" height="20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2L2 10l8 8"/></svg>Jobs</button><button id="editJob">Edit</button></div>
     ${tag(j.client)}
     <div class="dtitle">${esc(j.title)}</div>
-    <div class="facts">
-      <div><small>${j.billing === 'hourly' ? 'Rate' : 'Fee'}</small><b>${j.billing === 'hourly' ? (j.rate ? money(j.rate) + '/h' : '—') : j.fee != null ? money(j.fee) : '—'}</b></div>
-      <div><small>Hours</small><b>${hrs(j.hours)}</b></div>
-      <div><small>Real rate</small><b>${j.perHr ? money(Math.round(j.perHr)) + '/h' : '—'}</b></div>
-    </div>
-    ${j.billing === 'flat' && j.fee && j.hours ? `<p class="ratenote">${money(j.fee)} flat fee ÷ ${hrs(j.hours)} tracked = ${money(Math.round(j.perHr))} an hour</p>` : j.billing === 'flat' && j.fee ? '<p class="ratenote">Clock in as you work to see what this fee pays per hour.</p>' : ''}
+    ${factsHtml(j)}
+    ${rateNotes(j)}
     <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
+    <div class="card notes"><textarea id="jNotes" rows="2" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
     ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>
       <button class="clockbig stop" id="clockOut">Clock out</button>
-      <div class="btnrow"><button class="btn2" id="breakBtn">${onBreak ? 'End break' : 'Start break'}</button><button class="btn2" id="clockOutAt">Clock out at…</button></div>
+      <div class="btnrow"><button class="btn2 hold" id="breakBtn">${onBreak ? 'End break' : 'Start break'}</button><button class="btn2" id="clockOutAt">Clock out at…</button></div>
+      <p class="hint">Hold Clock out or the break button to pick the time.</p>
       <div class="btnrow" style="grid-template-columns:1fr"><button class="btn2" id="adjustIn">Change clock-in time</button></div>`
     : otherRun ? `<p class="note">You're clocked in on ${esc(otherRun.title)}. Clock out there first.</p><button class="btn2" style="width:100%" id="goRun">Go to ${esc(otherRun.title)}</button>`
-    : `<button class="clockbig" id="clockIn">Clock in</button><div class="btnrow"><button class="btn2" id="clockInAt">Clock in at…</button><button class="btn2" id="addEntry">Add entry</button></div>`}
+    : `<button class="clockbig hold" id="clockIn">Clock in<small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></button><div class="btnrow"><button class="btn2" id="clockInAt">Clock in at…</button><button class="btn2" id="addEntry">Add entry</button></div>`}
     ${j.entries.length ? [...byMonth.entries()].map(([m, es]) => `<div class="month">${m}<span>${hrs(es.reduce((s, e) => s + I.entryHours(e), 0))}</span></div><div class="list">${es.map(entryRow).join('')}</div>`).join('')
       : '<p class="note">No time on this job yet.</p>'}`;
   $('back').onclick = () => show('jobs');
   $('editJob').onclick = () => editJob(j.id);
   $('jStatus').onclick = () => openStatus(j.id);
   $('s-job').querySelectorAll('[data-e]').forEach(b => b.onclick = () => editEntry(b.dataset.e));
+  const nt = $('jNotes'); grow(nt);
+  nt.oninput = () => { grow(nt); clearTimeout(nt.t); nt.t = setTimeout(() => saveNotes(j.id, nt.value), 700); };
+  nt.onblur = () => { clearTimeout(nt.t); saveNotes(j.id, nt.value); };
   if ($('clockIn')) {
-    $('clockIn').onclick = () => clockIn(j.id, nowISO());
-    $('clockInAt').onclick = () => askTime('Clock in at', nowISO(), t => clockIn(j.id, t));
+    const pickIn = () => askTime('Clock in at', nowISO(), t => clockIn(j.id, t));
+    holdable($('clockIn'), () => clockIn(j.id, nowISO()), pickIn);
+    $('clockInAt').onclick = pickIn;
     $('addEntry').onclick = () => editEntry(null, j.id);
   }
   if ($('goRun')) $('goRun').onclick = () => openJob(otherRun.id);
   if (run) {
-    $('clockOut').onclick = () => clockOut(run, nowISO());
-    $('clockOutAt').onclick = () => askTime('Clock out at', nowISO(), t => clockOut(run, t));
-    $('breakBtn').onclick = () => toggleBreak(run);
+    const pickOut = () => askTime('Clock out at', nowISO(), t => clockOut(run, t));
+    holdable($('clockOut'), () => clockOut(run, nowISO()), pickOut);
+    $('clockOutAt').onclick = pickOut;
+    holdable($('breakBtn'), () => toggleBreak(run, nowISO()), () => askTime(onBreak ? 'End break at' : 'Start break at', nowISO(), t => toggleBreak(run, t)));
     $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => S.put('entries', { ...run, start_at: t }));
   }
   tick();
 }
+function factsHtml(j) {
+  const c = (l, v, cls) => `<div class="${cls || ''}"><small>${l}</small><b>${v}</b></div>`;
+  const R = v => v == null ? '—' : money(Math.round(v));
+  const cells = j.billing === 'flat'
+    ? [c('Fee (actual)', j.fee != null ? money(j.fee) : '—', 'big'), c('Tracked at your rate', j.rate ? R(j.worth) : '<span class="set">Set rate in Edit</span>', 'big'), c('Hours', hrs(j.hours)), c('Real rate', j.perHr ? money(Math.round(j.perHr)) + '/h' : '—')]
+    : j.billing === 'hourly'
+    ? [c('Earned', j.rate ? R(j.earned) : '—', 'big'), c('Rate', j.rate ? money(j.rate) + '/h' : '—', 'big'), c('Hours', hrs(j.hours)), c('Overtime', j.otHours ? hrs(j.otHours) : '—')]
+    : [c('Hours', hrs(j.hours)), c('Pay', 'None')];
+  return `<div class="facts f${cells.length}">${cells.join('')}</div>`;
+}
+function entryMoney(e, j) {
+  if (!j) return null;
+  const ps = (M.parts || {})[e.id] || [];
+  if (j.rate && j.billing !== 'none') return j.rate * ps.reduce((s, p) => s + p[0] * p[1], 0);
+  return j.perHr ? j.perHr * I.entryHours(e) : null;
+}
+function rateNotes(j) {
+  const out = [];
+  if (j.billing === 'flat') {
+    if (j.fee && j.hours) out.push(`${money(j.fee)} flat fee ÷ ${hrs(j.hours)} tracked = <b>${money(Math.round(j.perHr))} an hour</b>`);
+    else if (j.fee) out.push('Clock in as you work to see what this fee pays per hour.');
+    if (j.rate && j.hours) {
+      const diff = (j.fee || 0) - j.worth;
+      out.push(`At your ${money(j.rate)}/hr rate${j.otHours ? ' with overtime' : ''}, this work is worth <b>${money(Math.round(j.worth))}</b>` +
+        (j.fee ? `. The fee is ${money(Math.round(Math.abs(diff)))} ${diff >= 0 ? 'over' : 'under'} that.` : '.'));
+    } else if (j.fee && j.hours) out.push('Add your hourly rate in Edit to compare it with the fee.');
+  }
+  if (j.otHours) out.push(`Overtime: ${otText(j.ot)}` + (j.billing === 'hourly' && j.rate ? `. Earned ${money(j.earned)} in total.` : '.'));
+  return out.length ? `<div class="ratenote">${out.map(x => `<p>${x}</p>`).join('')}</div>` : '';
+}
+function grow(t) { if (!t) return; t.style.height = 'auto'; t.style.height = Math.max(44, t.scrollHeight) + 'px'; }
+function saveNotes(id, v) { const j = S.data.jobs.find(x => x.id === id); if (!j) return; const n = v.trim() || null; if ((j.notes || null) !== n) S.put('jobs', { ...j, notes: n }); }
 function entryRow(e, withJob) {
-  const j = withJob ? M.jobs.find(x => x.id === e.job_id) : null;
+  const jj = M.jobs.find(x => x.id === e.job_id); const j = withJob ? jj : null; const em = entryMoney(e, jj);
   const nb = (e.breaks || []).length;
   return `<button class="entry ${e.end_at ? '' : 'running'}" data-e="${e.id}"><div>
     <div class="d">${j ? tag(j.client, 1) + esc(j.title) : fmtDay(e.start_at)}</div>
-    <div class="s">${fmtT(e.start_at)} – ${e.end_at ? fmtT(e.end_at) : 'now'}${nb ? `&nbsp;&nbsp;${nb} break${nb > 1 ? 's' : ''}` : ''}</div>
-    ${e.comment ? `<div class="c">${esc(e.comment)}</div>` : ''}</div><div class="h">${hrs(I.entryHours(e))}</div></button>`;
+    <div class="s">${fmtT(e.start_at)} – ${e.end_at ? fmtT(e.end_at) : 'now'}${nb ? `&nbsp;&nbsp;${nb} break${nb > 1 ? 's' : ''}` : ''}${otBadge(e)}</div>
+    ${e.comment ? `<div class="c">${esc(e.comment)}</div>` : ''}</div><div class="h">${hrs(I.entryHours(e))}${em != null ? `<small class="${jj.billing === 'hourly' ? 'earn' : ''}">${money(Math.round(em * 100) / 100)}</small>` : ''}</div></button>`;
 }
 
 // ---------- clocking ----------
@@ -208,19 +295,49 @@ function clockOut(run, t) {
   S.put('entries', { ...run, end_at: t, breaks });
   closeSheet(); toast(`Clocked out: ${hrs(I.entryHours({ ...run, end_at: t, breaks }))}`);
 }
-function toggleBreak(run) {
+function toggleBreak(run, t) {
   const br = [...(run.breaks || [])]; const open = br.findIndex(b => !b.end);
-  if (open >= 0) br[open] = { ...br[open], end: nowISO() }; else br.push({ start: nowISO(), end: null });
-  S.put('entries', { ...run, breaks: br });
+  if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return; }
+  if (open >= 0) { if (new Date(t) < new Date(br[open].start)) { toast('That’s before the break started'); return; } br[open] = { ...br[open], end: t }; }
+  else br.push({ start: t, end: null });
+  S.put('entries', { ...run, breaks: br }); toast(open >= 0 ? 'Break ended ' + fmtT(t) : 'On break from ' + fmtT(t));
 }
-function askTime(title, initial, done) {
-  openSheet(`<div class="sheethead"><button id="tCancel">Cancel</button><h3>${title}</h3><button id="tOk">Done</button></div>
-    <div class="card"><div class="line"><span>Time</span><input type="datetime-local" id="tIn" value="${toInput(initial)}"></div></div>
-    <div class="chips" style="margin:0 -16px">${[5, 15, 30, 60].map(m => `<button class="chip" data-ago="${m}">${m < 60 ? m + ' min' : '1 hour'} ago</button>`).join('')}</div>`,
+function otBadge(e) {
+  const ps = (M.parts || {})[e.id] || []; const top = Math.max(1, ...ps.map(p => p[1]));
+  return top > 1 ? `<span class="otb">${mult(top)}</span>` : '';
+}
+// Scroll wheel of times in 15-minute steps (5 when rounding is off), plus a row of days.
+function askTime(title, initial, done, back) {
+  const st = roundOn() ? 15 : 5, IH = 44;
+  let cur = new Date(Math.round(new Date(initial).getTime() / (st * 6e4)) * st * 6e4);
+  const startOf = x => { const y = new Date(x); y.setHours(0, 0, 0, 0); return y; };
+  const days = []; for (let i = 1; i >= -6; i--) { const y = startOf(new Date()); y.setDate(y.getDate() + i); days.push(y); }
+  if (!days.some(x => +x === +startOf(cur))) days.push(startOf(cur));
+  const slots = []; for (let m = 0; m < 1440; m += st) slots.push(m);
+  const lab = m => { const x = new Date(2000, 0, 1, 0, m); return fmtT(x.toISOString()); };
+  openSheet(`<div class="sheethead"><button id="tCancel">${back ? 'Back' : 'Cancel'}</button><h3>${title}</h3><button id="tOk">Done</button></div>
+    <div class="when" id="tWhen"></div>
+    <div class="chips days" id="tDays" style="margin:0 -16px 10px">${days.map(x => `<button class="chip" data-day="${+x}">${dayLabel(x)}</button>`).join('')}<label class="chip">Other date…<input type="date" id="tDate"></label></div>
+    <div class="wheelbox"><div class="band"></div><div class="wheel" id="tWheel"><div class="pad"></div>${slots.map(m => `<div class="wi" data-m="${m}">${lab(m)}</div>`).join('')}<div class="pad"></div></div></div>`,
     sh => {
-      $('tCancel').onclick = closeSheet;
-      $('tOk').onclick = () => { const v = fromInput($('tIn').value); if (v) { done(v); closeSheet(); } };
-      sh.querySelectorAll('[data-ago]').forEach(b => b.onclick = () => { const x = new Date(Date.now() - b.dataset.ago * 6e4); x.setSeconds(0, 0); $('tIn').value = toInput(x.toISOString()); });
+      const wh = $('tWheel'); let lock = false;
+      const show = () => {
+        $('tWhen').textContent = fmtWhen(cur.toISOString());
+        const k = +startOf(cur); sh.querySelectorAll('[data-day]').forEach(b => b.classList.toggle('on', +b.dataset.day === k));
+        const mins = cur.getHours() * 60 + cur.getMinutes(); wh.querySelectorAll('.wi').forEach(w => w.classList.toggle('on', +w.dataset.m === mins));
+      };
+      const toSlot = (smooth) => { const mins = cur.getHours() * 60 + cur.getMinutes(); lock = true; wh.scrollTo({ top: Math.round(mins / st) * IH, behavior: smooth ? 'smooth' : 'auto' }); setTimeout(() => lock = false, smooth ? 400 : 50); };
+      wh.onscroll = () => {
+        if (lock) return;
+        const i = Math.max(0, Math.min(slots.length - 1, Math.round(wh.scrollTop / IH)));
+        const x = startOf(cur); x.setMinutes(slots[i]); if (+x !== +cur) { cur = x; show(); }
+      };
+      wh.onclick = e => { const w = e.target.closest('.wi'); if (!w) return; const x = startOf(cur); x.setMinutes(+w.dataset.m); cur = x; show(); toSlot(true); };
+      $('tDays').onclick = e => { const b = e.target.closest('[data-day]'); if (!b) return; const x = new Date(+b.dataset.day); x.setHours(cur.getHours(), cur.getMinutes()); cur = x; show(); };
+      $('tDate').onchange = () => { const v = $('tDate').value; if (!v) return; const [y, mo, dd] = v.split('-').map(Number); const x = new Date(y, mo - 1, dd, cur.getHours(), cur.getMinutes()); cur = x; show(); };
+      $('tCancel').onclick = () => back ? back() : closeSheet();
+      $('tOk').onclick = () => { const v = cur.toISOString(); if (back) done(v); else { closeSheet(); done(v); } };
+      show(); requestAnimationFrame(() => toSlot(false));
     });
 }
 
@@ -246,7 +363,8 @@ function tick() {
 // ---------- edit job ----------
 function editJob(id) {
   const isNew = !id;
-  const j = isNew ? { id: S.uuid(), client_id: S.data.clients[0]?.id || null, title: '', billing: 'flat', fee: null, rate: null, status: 'unpaid', owed_left: null } : { ...S.data.jobs.find(x => x.id === id) };
+  const j = isNew ? { id: S.uuid(), client_id: S.data.clients[0]?.id || null, title: '', billing: 'flat', fee: null, rate: null, status: 'unpaid', owed_left: null, overtime: { ...OT_DEF }, created_at: new Date().toISOString() } : { ...S.data.jobs.find(x => x.id === id) };
+  const ot = { ...OT_DEF, auto: false, ...(j.overtime || {}) };
   const clients = [...S.data.clients].sort((a, b) => a.code.localeCompare(b.code));
   openSheet(`<div class="sheethead"><button id="jCancel">Cancel</button><h3>${isNew ? 'New job' : 'Edit job'}</h3><button id="jSave">Save</button></div>
     <div class="card">
@@ -254,13 +372,26 @@ function editJob(id) {
       <div class="line"><span>Client</span><select id="jClient">${clients.map(c => `<option value="${c.id}" ${c.id === j.client_id ? 'selected' : ''}>${esc(c.code)}${c.name ? ' (' + esc(c.name) + ')' : ''}</option>`).join('')}<option value="__new">New client…</option></select></div>
       <div class="line" id="jNewRow" hidden><span>Client initials</span><input id="jNewCode" placeholder="e.g. MW" autocapitalize="characters" autocomplete="off"></div>
       <div class="line"><span>Pay</span><div class="seg" id="jBill">${[['flat', 'Flat fee'], ['hourly', 'Hourly'], ['none', 'None']].map(([k, l]) => `<button data-b="${k}" class="${j.billing === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-      <div class="line" id="jFeeRow"><span id="jFeeLbl"></span><input id="jFee" inputmode="decimal" placeholder="Amount" autocomplete="off"></div>
+      <div class="line" id="jFeeRow"><span>Fee</span><input id="jFee" inputmode="decimal" placeholder="$0" autocomplete="off" value="${j.fee ?? ''}"></div>
+      <div class="line" id="jRateRow"><span id="jRateLbl"></span><input id="jRate" inputmode="decimal" placeholder="$0" autocomplete="off" value="${j.rate ?? ''}"></div>
     </div>
+    <p class="note" id="jRateNote" style="margin:-6px 8px 14px;text-align:left">Optional. Used only to compare what the work was worth with the flat fee.</p>
+    <div class="label">Overtime</div>
+    <div class="card">
+      <button class="line" id="jOt" type="button"><span>Daily overtime</span><span class="sw ${ot.auto ? 'on' : ''}"></span></button>
+      <div id="jOtRows" ${ot.auto ? '' : 'hidden'}>
+        <div class="line"><span>After</span><span class="otin"><input id="jA1" inputmode="decimal" value="${ot.after1 ?? ''}" placeholder="10">h&nbsp;&nbsp;at<input id="jR1" inputmode="decimal" value="${ot.rate1 ?? ''}" placeholder="1.5">x</span></div>
+        <div class="line"><span>After</span><span class="otin"><input id="jA2" inputmode="decimal" value="${ot.after2 ?? ''}" placeholder="12">h&nbsp;&nbsp;at<input id="jR2" inputmode="decimal" value="${ot.rate2 ?? ''}" placeholder="2">x</span></div>
+      </div>
+    </div>
+    <p class="note" style="margin:-6px 8px 14px;text-align:left">Counted per day on this job. For a rush or weekend, set an overtime rate on the entry itself.</p>
     ${isNew ? '' : '<button class="danger" id="jDel">Delete job</button>'}`,
     sh => {
-      let billing = j.billing;
-      const syncFee = () => { $('jFeeRow').hidden = billing === 'none'; $('jFeeLbl').textContent = billing === 'hourly' ? 'Hourly rate' : 'Fee'; $('jFee').value = (billing === 'hourly' ? j.rate : j.fee) ?? ''; };
+      let billing = j.billing, otOn = ot.auto;
+      moneyInput($('jFee')); moneyInput($('jRate'));
+      const syncFee = () => { $('jFeeRow').hidden = billing !== 'flat'; $('jRateRow').hidden = billing === 'none'; $('jRateNote').hidden = billing !== 'flat'; $('jRateLbl').textContent = billing === 'hourly' ? 'Hourly rate' : 'Your hourly rate'; };
       syncFee();
+      $('jOt').onclick = () => { otOn = !otOn; $('jOt').querySelector('.sw').classList.toggle('on', otOn); $('jOtRows').hidden = !otOn; };
       $('jBill').onclick = e => { const b = e.target.closest('[data-b]'); if (!b) return; billing = b.dataset.b; $('jBill').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); syncFee(); };
       $('jClient').onchange = () => { $('jNewRow').hidden = $('jClient').value !== '__new'; if (!$('jNewRow').hidden) $('jNewCode').focus(); };
       if (!clients.length) { $('jClient').value = '__new'; $('jNewRow').hidden = false; }
@@ -274,8 +405,10 @@ function editJob(id) {
           if (existing) client_id = existing.id;
           else { const c = { id: S.uuid(), code, name: null, color: LABELS[S.data.clients.length % LABELS.length] }; S.put('clients', c); client_id = c.id; }
         }
-        const v = parseFloat($('jFee').value.replace(/[$,]/g, ''));
-        const out = { ...j, title, client_id, billing, fee: billing === 'flat' && !isNaN(v) ? v : null, rate: billing === 'hourly' && !isNaN(v) ? v : null };
+        const fee = num($('jFee').value), rate = num($('jRate').value);
+        const overtime = { auto: otOn, after1: num($('jA1').value), rate1: num($('jR1').value), after2: num($('jA2').value), rate2: num($('jR2').value) };
+        if (otOn && overtime.after1 != null && overtime.after2 != null && overtime.after2 <= overtime.after1) { toast('The second overtime step has to start later than the first'); return; }
+        const out = { ...j, title, client_id, billing, fee: billing === 'flat' ? fee : null, rate: billing === 'none' ? null : rate, overtime: otOn || j.overtime ? overtime : null };
         S.put('jobs', out); closeSheet(); toast(isNew ? 'Job added' : 'Saved');
         if (isNew) openJob(out.id);
       };
@@ -293,30 +426,45 @@ function editEntry(id, jobId) {
     : S.data.entries.find(e => e.id === id);
   const e = { ...base, breaks: (base.breaks || []).map(b => ({ ...b })) };
   const jobs = [...M.jobs].sort((a, b) => b.last.localeCompare(a.last));
+  const OTS = [[null, 'None'], [1.5, '1.5x'], [2, '2x']];
+  const custom = e.ot_rate != null && !OTS.some(o => o[0] === +e.ot_rate);
+  const tb = (k, v, lbl) => `<button class="tbtn" data-t="${k}" data-l="${lbl}">${fmtWhen(v)}</button>`;
   const draw = () => openSheet(`<div class="sheethead"><button id="eCancel">Cancel</button><h3>${isNew ? 'Add entry' : 'Edit entry'}</h3><button id="eSave">Save</button></div>
     <div class="card">
       <div class="line"><span>Job</span><select id="eJob">${jobs.map(j => `<option value="${j.id}" ${j.id === e.job_id ? 'selected' : ''}>${esc(j.client.code)} ${esc(j.title)}</option>`).join('')}</select></div>
-      <div class="line"><span>Start</span><input type="datetime-local" id="eStart" value="${toInput(e.start_at)}"></div>
-      <div class="line"><span>End</span>${e.end_at ? `<input type="datetime-local" id="eEnd" value="${toInput(e.end_at)}">` : '<span class="v">Still clocked in</span>'}</div>
+      <div class="line"><span>Start</span>${tb('start', e.start_at, 'Start')}</div>
+      <div class="line"><span>End</span>${e.end_at ? tb('end', e.end_at, 'End') : '<span class="v">Still clocked in</span>'}</div>
       <div class="line"><span>Hours</span><span class="v" id="eHrs"></span></div>
     </div>
     <div class="label">Breaks</div>
     <div class="card" id="eBreaks">${e.breaks.map((b, i) => `<div class="brk">
-      <label>Start <input type="datetime-local" data-bs="${i}" value="${toInput(b.start)}"></label><button class="x" data-bx="${i}">Remove</button>
-      <label>End ${b.end ? `<input type="datetime-local" data-be="${i}" value="${toInput(b.end)}">` : '<span>on break now</span>'}</label></div>`).join('') || '<div class="line"><span class="v">No breaks</span></div>'}</div>
+      <label>Start ${tb('bs' + i, b.start, 'Break start')}</label><button class="x" data-bx="${i}">Remove</button>
+      <label>End ${b.end ? tb('be' + i, b.end, 'Break end') : '<span>on break now</span>'}</label></div>`).join('') || '<div class="line"><span class="v">No breaks</span></div>'}</div>
     <button class="ghost" id="eAddBrk">Add break</button>
-    <div class="label">Comment</div>
-    <div class="card"><div class="line"><textarea id="eCom" rows="2" placeholder="Optional, shows in exports">${esc(e.comment || '')}</textarea></div></div>
+    <div class="label">Overtime rate</div>
+    <div class="card"><div class="line"><span>Whole entry at</span><div class="seg" id="eOt">${OTS.map(([v, l]) => `<button data-o="${v ?? ''}" class="${(e.ot_rate ?? null) === v || (v == null && e.ot_rate == null) ? 'on' : ''}">${l}</button>`).join('')}<button data-o="c" class="${custom ? 'on' : ''}">Other</button></div></div>
+      <div class="line" id="eOtC" ${custom ? '' : 'hidden'}><span>Custom rate</span><input id="eOtV" inputmode="decimal" placeholder="e.g. 1.25" value="${custom ? e.ot_rate : ''}"></div></div>
+    <p class="note" style="margin:-6px 8px 14px;text-align:left">For a rush or weekend. Daily overtime from the job is added on its own.</p>
+    <div class="label">Note</div>
+    <div class="card"><div class="line"><textarea id="eCom" rows="2" placeholder="Optional. Included in exports when Notes is on.">${esc(e.comment || '')}</textarea></div></div>
     ${isNew ? '' : '<button class="danger" id="eDel">Delete entry</button>'}`, sh => {
     const read = () => {
-      e.job_id = $('eJob').value; e.start_at = fromInput($('eStart').value) || e.start_at;
-      if ($('eEnd')) e.end_at = fromInput($('eEnd').value) || e.end_at;
-      sh.querySelectorAll('[data-bs]').forEach(x => e.breaks[x.dataset.bs].start = fromInput(x.value) || e.breaks[x.dataset.bs].start);
-      sh.querySelectorAll('[data-be]').forEach(x => e.breaks[x.dataset.be].end = fromInput(x.value) || e.breaks[x.dataset.be].end);
-      e.comment = $('eCom').value.trim() || null;
+      e.job_id = $('eJob').value; e.comment = $('eCom').value.trim() || null;
+      const on = $('eOt').querySelector('.on')?.dataset.o;
+      e.ot_rate = on === 'c' ? num($('eOtV').value) : on ? +on : null;
+      if (e.ot_rate != null && e.ot_rate <= 1) e.ot_rate = null;
     };
     const upd = () => { read(); $('eHrs').textContent = hrs(I.entryHours(e)); };
-    sh.oninput = upd; upd();
+    sh.oninput = upd; upd(); grow($('eCom'));
+    $('eOt').onclick = ev => { const b = ev.target.closest('[data-o]'); if (!b) return; $('eOt').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); $('eOtC').hidden = b.dataset.o !== 'c'; if (b.dataset.o === 'c') $('eOtV').focus(); upd(); };
+    sh.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
+      read(); const k = b.dataset.t;
+      const get = k === 'start' ? e.start_at : k === 'end' ? e.end_at : e.breaks[+k.slice(2)][k[1] === 's' ? 'start' : 'end'];
+      askTime(b.dataset.l, get, v => {
+        if (k === 'start') e.start_at = v; else if (k === 'end') e.end_at = v; else e.breaks[+k.slice(2)][k[1] === 's' ? 'start' : 'end'] = v;
+        draw();
+      }, draw);
+    });
     $('eCancel').onclick = closeSheet;
     $('eAddBrk').onclick = () => { read(); const s = new Date(e.start_at); s.setMinutes(s.getMinutes() + 60); e.breaks.push({ start: s.toISOString(), end: new Date(s.getTime() + 30 * 6e4).toISOString() }); draw(); };
     sh.querySelectorAll('[data-bx]').forEach(x => x.onclick = () => { read(); e.breaks.splice(+x.dataset.bx, 1); draw(); });
@@ -347,7 +495,7 @@ function renderEntries() {
 
 // ---------- Export ----------
 const RANGES = [['all', 'All dates'], ['month', 'This month'], ['last', 'Last month'], ['30', 'Past 30 days'], ['custom', 'Custom']];
-const OPTS = [['times', 'Start and end times'], ['breaks', 'Breaks'], ['comments', 'Comments'], ['earnings', 'Earnings'], ['csv', 'Attach CSV']];
+const OPTS = [['times', 'Start and end times'], ['breaks', 'Breaks'], ['comments', 'Notes'], ['overtime', 'Overtime (hourly jobs)'], ['earnings', 'Earnings'], ['csv', 'Attach CSV']];
 function initExport() {
   const st = settings();
   $('xTo').value = st.exportTo || ''; $('xSubj').value = st.exportSubject || '';
@@ -382,17 +530,19 @@ function exportData() {
   const byDay = new Map();
   for (const x of rows) { const k = d(x[0].start_at).toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', year: '2-digit' }); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(x); }
   let text = '', total = 0;
-  const csv = [['Date', 'Job', 'Start', 'End', 'Break hours', 'Hours', ...(xs.earnings ? ['Earnings'] : []), ...(xs.comments ? ['Comment'] : [])]];
+  const csv = [['Date', 'Job', 'Start', 'End', 'Break hours', 'Hours', ...(xs.overtime ? ['Overtime'] : []), ...(xs.earnings ? ['Earnings'] : []), ...(xs.comments ? ['Note'] : [])]];
   for (const [day, xs2] of byDay) {
     let dt = 0; text += day + ':\n';
     for (const [e, j] of xs2) {
       const h = I.entryHours(e); dt += h;
       const brH = (e.breaks || []).reduce((s, b) => s + (d(b.end) - d(b.start)) / 36e5, 0);
-      const earn = xs.earnings && j.perHr ? Math.round(h * j.perHr * 100) / 100 : null;
-      text += j.title + (xs.times ? `, ${fmtT(e.start_at)} to ${fmtT(e.end_at)}` : '') + ` (${hrs(h)})` + (earn != null ? `, ${money(earn)}` : '') + '\n';
+      const ps = M.parts[e.id] || []; const eot = {}; for (const [ph, m] of ps) if (m > 1) eot[m] = (eot[m] || 0) + ph;
+      const otS = xs.overtime && j.billing === 'hourly' && Object.keys(eot).length ? otText(eot) : '';
+      const earn = !xs.earnings ? null : j.billing === 'hourly' && j.rate ? Math.round(j.rate * ps.reduce((s, p) => s + p[0] * p[1], 0) * 100) / 100 : j.perHr ? Math.round(h * j.perHr * 100) / 100 : null;
+      text += j.title + (xs.times ? `, ${fmtT(e.start_at)} to ${fmtT(e.end_at)}` : '') + ` (${hrs(h)}${otS ? ', ' + otS : ''})` + (earn != null ? `, ${money(earn)}` : '') + '\n';
       if (xs.breaks) for (const b of e.breaks || []) text += `${hrs((d(b.end) - d(b.start)) / 36e5)} break, ${fmtT(b.start)} to ${fmtT(b.end)}\n`;
       if (xs.comments && e.comment) text += e.comment + '\n';
-      csv.push([dayKey(d(e.start_at)), j.title, fmtT(e.start_at), fmtT(e.end_at), Math.round(brH * 100) / 100, Math.round(h * 100) / 100, ...(xs.earnings ? [earn ?? ''] : []), ...(xs.comments ? [e.comment || ''] : [])]);
+      csv.push([dayKey(d(e.start_at)), j.title, fmtT(e.start_at), fmtT(e.end_at), Math.round(brH * 100) / 100, Math.round(h * 100) / 100, ...(xs.overtime ? [otS] : []), ...(xs.earnings ? [earn ?? ''] : []), ...(xs.comments ? [e.comment || ''] : [])]);
     }
     total += dt; text += `Total: ${hrs(dt)}\n\n`;
   }
@@ -430,6 +580,9 @@ function openSettings() {
   openSheet(`<div class="sheethead"><span style="min-width:60px"></span><h3>Settings</h3><button id="setDone">Done</button></div>
     <div class="label">Clients</div>
     <div class="card">${clients.map(c => `<div class="line">${tag(c)}<input data-cn="${c.id}" value="${esc(c.name || '')}" placeholder="Full name (optional)"></div>`).join('') || '<div class="line"><span class="v">No clients yet</span></div>'}</div>
+    <div class="label">Time</div>
+    <div class="card"><button class="line" id="rnd" type="button"><span>Round to 15 minutes</span><span class="sw ${roundOn() ? 'on' : ''}"></span></button></div>
+    <p class="note" style="margin:-6px 8px 14px;text-align:left">Clock in, breaks and clock out snap to the nearest quarter hour: 1:47 becomes 1:45.</p>
     <div class="label">Import</div>
     <div class="card"><label class="line" style="cursor:pointer"><span>Import HoursTracker CSV</span><span class="v">Choose file</span><input type="file" id="impFile" accept=".csv,text/csv" hidden></label></div>
     <p class="note" id="impMsg">Use the CSVExport file from HoursTracker. Importing again skips anything already here.</p>
@@ -437,6 +590,7 @@ function openSettings() {
     <div class="card"><div class="line"><span>Signed in</span><span class="v" id="who"></span></div></div>
     <button class="danger" id="signOut">Sign out</button>`, sh => {
     $('setDone').onclick = closeSheet;
+    $('rnd').onclick = () => { const v = !roundOn(); setSetting('round15', v); $('rnd').querySelector('.sw').classList.toggle('on', v); };
     S.session().then(s => $('who').textContent = s?.user?.email || '');
     sh.querySelectorAll('[data-cn]').forEach(inp => inp.onchange = () => { const c = S.data.clients.find(x => x.id === inp.dataset.cn); S.put('clients', { ...c, name: inp.value.trim() || null }); });
     $('impFile').onchange = async ev => {
@@ -465,6 +619,7 @@ function show(s) {
 }
 function render() {
   M = model();
+  if (screen === 'job' && document.activeElement && document.activeElement.id === 'jNotes') { renderLive(); return; }
   if (screen === 'jobs') renderJobs();
   if (screen === 'job') renderJob();
   if (screen === 'entries') renderEntries();
@@ -504,3 +659,8 @@ async function start() {
   if (s) start(); else { $('auth').hidden = false; }
 })();
 })();
+// iOS home-screen apps sometimes start with the screen measured one status bar short, leaving
+// the bottom strip blank until the first scroll. While that's happening, drop the tab bar's
+// home-indicator padding so it sits at the bottom of what iOS actually draws.
+function vpCheck() { const st = navigator.standalone || matchMedia('(display-mode: standalone)').matches; document.documentElement.classList.toggle('vpbug', !!st && screen.height - innerHeight > 40 && Math.abs(screen.height - innerHeight) < 120); }
+vpCheck(); addEventListener('resize', vpCheck); visualViewport && visualViewport.addEventListener('resize', vpCheck);

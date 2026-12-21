@@ -39,6 +39,12 @@ create table if not exists public.settings (
   data jsonb not null default '{}'::jsonb
 );
 
+
+-- update 2: overtime + notes
+alter table public.jobs    add column if not exists notes text;
+alter table public.jobs    add column if not exists overtime jsonb;
+alter table public.entries add column if not exists ot_rate numeric;
+
 -- Only the first account ever created (Jake's) can see or change anything.
 create or replace function public.is_owner() returns boolean
 language sql stable security definer set search_path = public, auth as $$
