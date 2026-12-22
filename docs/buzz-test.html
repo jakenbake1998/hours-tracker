@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>Buzz test</title>
+<style>
+body{margin:0;padding:24px 18px 60px;background:#15171C;color:#EEECE6;font:17px/1.4 -apple-system,system-ui,sans-serif}
+h1{font-size:26px;margin:8px 0 6px}p{color:#8B919C;margin:0 0 22px}
+.t{display:block;width:100%;margin:0 0 14px;padding:18px;border:0;border-radius:14px;background:#2A2E36;color:#EEECE6;font:600 18px -apple-system,system-ui,sans-serif;text-align:left;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.t small{display:block;font-weight:400;font-size:14px;color:#8B919C;margin-top:3px}
+.t:active{background:#3A3F49}
+.real{display:flex;align-items:center;justify-content:space-between;padding:18px;border-radius:14px;background:#2A2E36;margin:0 0 14px;font-weight:600}
+.real input{transform:scale(1.4)}
+</style></head><body>
+<h1>Buzz test</h1>
+<p>Try each one. Note the numbers that buzz.</p>
+<div class="real"><span>1 · Flip this switch yourself</span><input type="checkbox" switch></div>
+<button class="t" id="b2">2 · Tap here<small>hidden switch, the common trick</small></button>
+<button class="t" id="b3">3 · Tap here<small>off-screen switch, what Hours uses now</small></button>
+<button class="t" id="b4">4 · Hold here, then let go<small>buzzes when your finger lifts, like holding a job</small></button>
+<script>
+function hidden(){const l=document.createElement('label');l.setAttribute('aria-hidden','true');l.style.display='none';const i=document.createElement('input');i.type='checkbox';i.setAttribute('switch','');l.appendChild(i);document.head.appendChild(l);l.click();l.remove();}
+let off=null;function offscreen(){if(!off){off=document.createElement('label');off.style.cssText='position:fixed;left:-200px;top:0;opacity:0;pointer-events:none';const i=document.createElement('input');i.type='checkbox';i.setAttribute('switch','');off.appendChild(i);document.body.appendChild(off);}off.click();}
+b2.onclick=hidden;b3.onclick=offscreen;
+let t=null,fired=false;
+b4.addEventListener('touchstart',()=>{fired=false;t=setTimeout(()=>{fired=true;b4.style.background='#34C26B';},450);},{passive:true});
+b4.addEventListener('touchend',()=>{clearTimeout(t);if(fired){hidden();setTimeout(()=>b4.style.background='',300);}});
+b4.addEventListener('contextmenu',e=>e.preventDefault());
+</script></body></html>
