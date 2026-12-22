@@ -261,3 +261,7 @@ input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:d
 #jobList .row .hz{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;margin:0}
 #jobList .row{position:relative}
 #jobList .row.ready{transform:scale(.94);background:var(--raised);transition:transform .15s ease}
+label.hold{display:block;position:relative;text-align:center;cursor:pointer}
+.hold .hz{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;margin:0}
+.hold{transition:transform .15s ease,filter .15s ease}
+.hold.ready{transform:scale(.96);filter:brightness(1.15)}

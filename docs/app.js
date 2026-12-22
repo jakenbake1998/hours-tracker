@@ -47,16 +47,23 @@ const haptic = (() => { let lab = null; return () => { try {
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function holdable(el, onTap, onHold) {
   // A tap only counts if the press started on this button; a hold is cancelled only by moving the finger.
-  let t = null, held = false, armed = false, x0 = 0, y0 = 0, buzz = false;
+  // A hold opens its picker as the finger lifts: that lift flips the button's hidden switch, which is what makes iOS buzz.
+  let t = null, held = false, armed = false, x0 = 0, y0 = 0, late = null;
   const stop = () => { clearTimeout(t); t = null; };
-  el.addEventListener('pointerdown', e => { held = false; armed = true; x0 = e.clientX; y0 = e.clientY; stop(); t = setTimeout(() => { held = true; t = null; buzz = true; onHold(); }, 450); });
-  el.addEventListener('pointermove', e => { if (armed && Math.hypot(e.clientX - x0, e.clientY - y0) > 12) { stop(); armed = false; } });
-  ['pointerup', 'pointercancel'].forEach(ev => el.addEventListener(ev, stop));
-  el.addEventListener('touchend', () => { if (buzz) { buzz = false; haptic(); } });
-  el.addEventListener('pointercancel', () => { armed = false; });
+  const fire = () => { clearTimeout(late); late = null; held = false; el.classList.remove('ready'); onHold(); };
+  el.addEventListener('pointerdown', e => { held = false; armed = true; x0 = e.clientX; y0 = e.clientY; stop(); clearTimeout(late); t = setTimeout(() => { held = true; t = null; el.classList.add('ready'); }, 450); });
+  el.addEventListener('pointermove', e => { if (armed && Math.hypot(e.clientX - x0, e.clientY - y0) > 12) { stop(); armed = false; held = false; el.classList.remove('ready'); } });
+  el.addEventListener('pointerup', () => { stop(); if (held) late = setTimeout(fire, 150); }); // held very long, iOS may send no tap: open the picker anyway
+  el.addEventListener('pointercancel', () => { stop(); armed = false; held = false; el.classList.remove('ready'); });
   el.addEventListener('contextmenu', e => e.preventDefault());
-  el.addEventListener('click', e => { const ok = armed || e.detail === 0; armed = false; if (held) { held = false; e.preventDefault(); return; } if (ok) onTap(); });
+  el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap(); } });
+  el.addEventListener('click', e => {
+    if (e.target.classList.contains('hz')) return; // the hidden switch flipping
+    if (held) { fire(); return; } // let the switch flip: the buzz
+    e.preventDefault(); const ok = armed || e.detail === 0; armed = false; if (ok) onTap();
+  });
 }
+const HZ = '<input type="checkbox" switch class="hz" tabindex="-1" aria-hidden="true">';
 // Don't rebuild a page under a finger that is pressing: wait until it lifts (and its click has run).
 let fingerDown = false, renderLater = false, downAt = 0;
 document.addEventListener('pointerdown', () => { fingerDown = true; downAt = Date.now(); }, true);
@@ -249,11 +256,11 @@ function renderJob() {
     ${factsHtml(j)}
     <div class="clockarea">
     ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>${Date.now() - new Date(run.start_at) > 14 * 36e5 ? `<p class="warn">Clocked in since ${sinceT(run.start_at)}. Forgot to clock out? Hold Clock out to pick when you stopped.</p>` : ''}
-      <button class="clockbig stop hold" id="clockOut">Clock out <span class="more">⋯</span><small>hold to pick the time</small></button>
-      <div class="btnrow one"><button class="btn2 brkbtn hold" id="breakBtn">${onBreak ? 'End break' : 'Start break'} <span class="more">⋯</span></button></div>
+      <label class="clockbig stop hold" id="clockOut" role="button" tabindex="0">${HZ}Clock out <span class="more">⋯</span><small>hold to pick the time</small></label>
+      <div class="btnrow one"><label class="btn2 brkbtn hold" id="breakBtn" role="button" tabindex="0">${HZ}${onBreak ? 'End break' : 'Start break'} <span class="more">⋯</span></label></div>
       <div class="btnrow"><button class="btn2 sm" id="adjustIn">Change clock-in</button>${onBreak ? '<button class="btn2 sm" id="adjustBrk">Change break start</button>' : `<button class="btn2 sm" id="addEntry2">Add entry</button>`}</div>`
     : otherRun ? `<p class="note">You're clocked in on ${esc(otherRun.title)}. Clock out there first.</p><button class="btn2" style="width:100%" id="goRun">Go to ${esc(otherRun.title)}</button><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`
-    : `<button class="clockbig hold" id="clockIn">Clock in <span class="more">⋯</span><small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></button><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`}
+    : `<label class="clockbig hold" id="clockIn" role="button" tabindex="0">${HZ}Clock in <span class="more">⋯</span><small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></label><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`}
     </div>
     <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
     <div class="card notes"><textarea id="jNotes" rows="1" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
@@ -948,7 +955,7 @@ function jobPeek(id) {
     ${j.notes ? `<div class="pnote">${esc(j.notes)}</div>` : ''}
     <div class="month">${recent.length ? 'Recent time' : 'No time yet'}</div>
     ${recent.length ? `<div class="list">${recent.map(e => entryRowInner(e)).join('')}</div>` : ''}
-    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<button class="btn2 stop hold" id="pOut">Clock out <span class="more">⋯</span></button>' : M.running ? '' : '<button class="btn2 go hold" id="pIn">Clock in <span class="more">⋯</span></button>'}</div>
+    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<label class="btn2 stop hold" id="pOut" role="button" tabindex="0">' + HZ + 'Clock out <span class="more">⋯</span></label>' : M.running ? '' : '<label class="btn2 go hold" id="pIn" role="button" tabindex="0">' + HZ + 'Clock in <span class="more">⋯</span></label>'}</div>
   </div>`, sh => {
     sh.classList.add('pop');
     $('pOpen').onclick = () => { closeSheet(); openJob(j.id); };
