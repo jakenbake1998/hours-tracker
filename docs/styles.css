@@ -258,3 +258,6 @@ input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:d
 .psearch input{width:100%;background:var(--bg);border:0;border-radius:9px;padding:8px 10px;color:var(--text);outline:none;-webkit-appearance:none}
 .owed.on{border-color:var(--text)}
 #addEntry,#addEntry2{color:var(--text)}
+#jobList .row .hz{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;margin:0}
+#jobList .row{position:relative}
+#jobList .row.ready{transform:scale(.94);background:var(--raised);transition:transform .15s ease}

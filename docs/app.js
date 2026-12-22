@@ -151,13 +151,13 @@ function feeText(j) {
   return '';
 }
 function row(j, withTag) {
-  return `<div class="row" data-j="${j.id}" role="button" tabindex="0">
+  return `<label class="row" data-j="${j.id}" role="button" tabindex="0"><input type="checkbox" switch class="hz" tabindex="-1" aria-hidden="true">
     <span class="tick" style="background:${esc(j.client.color)}"></span>
     <div class="main"><div class="t">${withTag ? tag(j.client, 1) : ''}${esc(j.title)}</div>
       <div class="m"><span>${hrs(j.hours)}</span>${j.perHr && j.billing !== 'hourly' ? `<span>${money(Math.round(j.perHr))}/hr</span>` : ''}<span>${short(j.entries[0]?.start_at)}</span></div></div>
     <div class="right"><div class="fee ${feeText(j) ? '' : 'none'}">${feeText(j) || 'no fee'}</div>${j.billing === 'hourly' && j.rate ? `<div class="m" style="justify-content:flex-end">${money(j.rate)}/hr</div>` : ''}</div>
     <button class="stat" data-st="${j.id}" aria-label="Payment status: ${ST[j.status].l}">${ST[j.status].e}</button>
-  </div>`;
+  </label>`;
 }
 let azOn = false;
 const azLetter = c => /^[a-z]/i.test(c) ? c[0].toUpperCase() : '#';
@@ -196,7 +196,10 @@ function renderJobs() {
   renderLive(); renderSync();
 }
 $('jobList').onclick = e => {
-  if (holdFired) { holdFired = false; return; }
+  if (e.target.classList.contains('hz')) return; // the hidden switch flipping (that is the buzz)
+  const hr = e.target.closest('[data-j]');
+  if (holdFired) { holdFired = false; if (hr && !e.target.closest('[data-st]')) { peekNow(hr.dataset.j); return; } } // let the switch flip: iOS buzzes for a finger flipping a switch
+  e.preventDefault();
   const s = e.target.closest('[data-st]'); if (s) { e.stopPropagation(); openStatus(s.dataset.st); return; }
   const r = e.target.closest('[data-j]'); if (r) openJob(r.dataset.j, r);
 };
@@ -841,19 +844,21 @@ function swClose(except) { if (swOpen && swOpen !== except) { swOpen.style.trans
 })();
 
 // ---------- hold a job for a quick look ----------
-let holdFired = false;
+let holdFired = false, peekT = null;
+function peekNow(id) { clearTimeout(peekT); jobPeek(id); }
 (() => {
-  let t = null, x0 = 0, y0 = 0, pr = null, buzz = false;
-  const unpress = () => { if (pr) pr.classList.remove('pressing'); };
+  let t = null, x0 = 0, y0 = 0, pr = null;
+  const unpress = () => { if (pr) pr.classList.remove('pressing', 'ready'); };
   const list = $('jobList');
   list.addEventListener('touchstart', ev => {
     const r = ev.target.closest('[data-j]'); if (!r || ev.target.closest('[data-st]')) return;
-    x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; holdFired = false;
-    t = setTimeout(() => { t = null; holdFired = true; buzz = true; setTimeout(() => holdFired = false, 700); r.classList.remove('pressing'); getSelection && getSelection().removeAllRanges(); jobPeek(r.dataset.j); }, 450);
+    x0 = ev.touches[0].clientX; y0 = ev.touches[0].clientY; holdFired = false; clearTimeout(peekT);
+    t = setTimeout(() => { t = null; holdFired = true; r.classList.add('ready'); getSelection && getSelection().removeAllRanges(); }, 450);
     setTimeout(() => t && r.classList.add('pressing'), 120); pr = r;
   }, { passive: true });
   list.addEventListener('touchmove', ev => { if (t && (Math.abs(ev.touches[0].clientX - x0) > 8 || Math.abs(ev.touches[0].clientY - y0) > 8)) { clearTimeout(t); t = null; unpress(); } }, { passive: true });
-  list.addEventListener('touchend', () => { unpress(); if (t) { clearTimeout(t); t = null; } if (buzz) { buzz = false; haptic(); } });
+  // the card opens as the finger lifts; the tap that follows flips the hidden switch (the buzz). Held very long, iOS sends no tap: open it anyway.
+  list.addEventListener('touchend', () => { const id = pr && pr.dataset.j; unpress(); if (t) { clearTimeout(t); t = null; } if (holdFired && id) peekT = setTimeout(() => { if (holdFired) { holdFired = false; jobPeek(id); } }, 120); });
   list.addEventListener('touchcancel', () => { unpress(); if (t) { clearTimeout(t); t = null; } });
   list.addEventListener('contextmenu', ev => { const r = ev.target.closest('[data-j]'); if (r) { ev.preventDefault(); jobPeek(r.dataset.j); } });
 })();
