@@ -11,12 +11,19 @@ h1{font-size:26px;margin:8px 0 6px}p{color:#8B919C;margin:0 0 22px}
 .real input{transform:scale(1.4)}
 </style></head><body>
 <h1>Buzz test</h1>
-<p>Try each one. Note the numbers that buzz.</p>
+<p>Try each one. Note the numbers that buzz. For 5 and 6, also try a quick tap.</p>
 <div class="real"><span>1 · Flip this switch yourself</span><input type="checkbox" switch></div>
 <button class="t" id="b2">2 · Tap here<small>hidden switch, the common trick</small></button>
 <button class="t" id="b3">3 · Tap here<small>off-screen switch, what Hours uses now</small></button>
 <button class="t" id="b4">4 · Hold here, then let go<small>buzzes when your finger lifts, like holding a job</small></button>
+<label class="t" id="b5" style="position:relative">5 · Hold here, then let go<small>tapping quickly should NOT buzz</small><input type="checkbox" switch style="position:absolute;opacity:0;pointer-events:none;left:0;top:0"></label>
+<div class="t" id="b6" style="position:relative;overflow:hidden">6 · Hold here, then let go<small>tapping quickly should NOT buzz</small><input type="checkbox" switch style="position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0.02"></div>
 <script>
+function holdOnly(box){let t=null,fired=false;box.addEventListener('touchstart',()=>{fired=false;t=setTimeout(()=>{fired=true;box.style.background='#34C26B';},450);},{passive:true});
+box.addEventListener('touchend',()=>{clearTimeout(t);setTimeout(()=>box.style.background='',300);});
+box.addEventListener('click',e=>{if(!fired)e.preventDefault();fired=false;});box.addEventListener('contextmenu',e=>e.preventDefault());}
+holdOnly(b5);holdOnly(b6);
+
 function hidden(){const l=document.createElement('label');l.setAttribute('aria-hidden','true');l.style.display='none';const i=document.createElement('input');i.type='checkbox';i.setAttribute('switch','');l.appendChild(i);document.head.appendChild(l);l.click();l.remove();}
 let off=null;function offscreen(){if(!off){off=document.createElement('label');off.style.cssText='position:fixed;left:-200px;top:0;opacity:0;pointer-events:none';const i=document.createElement('input');i.type='checkbox';i.setAttribute('switch','');off.appendChild(i);document.body.appendChild(off);}off.click();}
 b2.onclick=hidden;b3.onclick=offscreen;
