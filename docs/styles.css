@@ -234,6 +234,7 @@ input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:d
 #jobList .row.pressing{transform:scale(.97);transition:transform .32s ease}
 @keyframes pop{0%{transform:translateY(55%) scale(.94)}100%{transform:none}}
 .sheet.pop.on{animation:pop .38s cubic-bezier(.34,1.4,.64,1)}
+.sheet.pop{transition:none}
 .tgo{display:block;width:100%;margin-top:14px;padding:13px 14px;border-radius:var(--r-lg);background:var(--link);color:#071326;text-align:center}
 .tgo b{display:block;font-size:18px}
 .tgo small{display:block;font-size:13px;font-weight:500;opacity:.75;margin-top:1px}
@@ -246,3 +247,14 @@ input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:d
 .az.act{background:rgba(255,255,255,.07)}
 .azon #jobList{margin-right:10px}
 @media (prefers-reduced-motion:reduce){.sheet.pop.on{animation:none}#jobList .row,#jobList .row.pressing{transition:none;transform:none}}
+
+/* batch 6 */
+.facts button.set{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--link);font-weight:600;text-align:left}
+.facts.strip button.set{font-size:13px}
+.warn{background:#3A2A10;color:var(--brk);border-radius:var(--r-md);padding:10px 12px;font-size:14px;line-height:1.4;margin:10px 0 0}
+.tgo.off{background:var(--raised);color:var(--muted);pointer-events:none}
+#leftIn,#tDate,.money,.psearch input{font-size:16px}
+.psearch{padding:8px 12px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--surface);z-index:1}
+.psearch input{width:100%;background:var(--bg);border:0;border-radius:9px;padding:8px 10px;color:var(--text);outline:none;-webkit-appearance:none}
+.owed.on{border-color:var(--text)}
+#addEntry,#addEntry2{color:var(--text)}

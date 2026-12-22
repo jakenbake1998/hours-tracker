@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-192.png">
-<link rel="stylesheet" href="styles.css?v=8">
+<link rel="stylesheet" href="styles.css?v=10">
 <title>Hours</title>
 </head>
 <body>
@@ -60,8 +60,7 @@
       <div class="line"><span>To</span><input type="email" id="xTo" placeholder="Email address" autocomplete="off"></div>
       <div class="line"><span>Subject</span><input type="text" id="xSubj" placeholder="Subject"></div>
     </div>
-    <div class="label">Jobs</div>
-    <div class="card"><button class="line" id="xJobsBtn"><span>Jobs</span><span class="v" id="xJobsV"></span></button></div>
+    <div class="card" style="margin-top:18px"><button class="line" id="xJobsBtn"><span>Jobs</span><span class="v" id="xJobsV"></span></button></div>
     <div class="card pick" id="xJobPick" hidden></div>
     <div class="label">Dates</div>
     <div class="chips" id="xRange" style="margin-top:0"></div>
@@ -90,9 +89,9 @@
   <div class="toast" id="toast" hidden></div>
 </div>
 <script src="supabase.js"></script>
-<script src="importer.js?v=8"></script>
-<script src="store.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="importer.js?v=10"></script>
+<script src="store.js?v=10"></script>
+<script src="app.js?v=10"></script>
 <script>if('serviceWorker' in navigator && location.protocol==='https:')navigator.serviceWorker.register('sw.js');</script>
 </body>
 </html>
