@@ -98,7 +98,7 @@
     fail(e) {
       const offline = !navigator.onLine || /fetch|network|Load failed/i.test(e?.message || '');
       this.status = offline ? 'offline' : 'error';
-      this.lastError = offline ? null : /column|schema cache/i.test(e?.message || '') ? 'The database needs update 2: run update-02.sql in Supabase, then reopen the app.' : (e?.message || String(e));
+      this.lastError = offline ? null : /column|schema cache/i.test(e?.message || '') ? 'The database needs an update: run the newest Hours_update SQL file in Supabase, then reopen the app.' : (e?.message || String(e));
       console.warn('sync', e); this.emit();
     },
 
@@ -127,7 +127,7 @@
     },
   };
   // New columns (update-02.sql) are only sent once used, so sync keeps working before that SQL is run.
-  const NEWCOLS = ['notes', 'overtime', 'ot_rate'];
+  const NEWCOLS = ['notes', 'overtime', 'ot_rate', 'rate'];
   function clean(row) { const r = { ...row }; for (const k of Object.keys(r)) if (k.startsWith('_') || (NEWCOLS.includes(k) && r[k] == null)) delete r[k]; return r; }
 
   addEventListener('online', () => S.flush().then(() => S.refresh()));

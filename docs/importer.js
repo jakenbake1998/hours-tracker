@@ -91,8 +91,11 @@
       const k = name + '|' + start.toISOString() + '|' + end.toISOString();
       seen[k] = (seen[k] || 0) + 1;
       entries.push({ id: uuid(), job_id: jobs[name].id, start_at: start.toISOString(), end_at: end.toISOString(),
-        breaks, comment: r['Comment'] || null, legacy_key: k + '|' + seen[k], _csvHours: parseFloat(r['Duration']) });
+        breaks, comment: r['Comment'] || null, legacy_key: k + '|' + seen[k], _csvHours: parseFloat(r['Duration']), rate: parseFloat(r['Hourly Rate']) || null });
     }
+    // keep a rate on each entry only for jobs whose rate changed over time (e.g. $15 → $25 → $40)
+    const rs = {}; for (const e of entries) (rs[e.job_id] ??= new Set()).add(e.rate);
+    for (const e of entries) if (rs[e.job_id].size < 2) e.rate = null;
     return { clients: Object.values(clients), jobs: Object.values(jobs), entries, problems };
   }
 
