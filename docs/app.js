@@ -45,23 +45,11 @@ const haptic = (() => { let lab = null; return () => { try {
   if (!lab) { lab = document.createElement('label'); lab.setAttribute('aria-hidden', 'true'); lab.style.cssText = 'position:fixed;left:-200px;top:0;opacity:0;pointer-events:none'; const i = document.createElement('input'); i.type = 'checkbox'; i.setAttribute('switch', ''); i.tabIndex = -1; lab.appendChild(i); document.body.appendChild(lab); }
   lab.click(); } catch (e) {} }; })();
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-function holdable(el, onTap, onHold) {
-  // A tap only counts if the press started on this button; a hold is cancelled only by moving the finger.
-  // A hold opens its picker as the finger lifts: that lift flips the button's hidden switch, which is what makes iOS buzz.
-  let t = null, held = false, armed = false, x0 = 0, y0 = 0, late = null;
-  const stop = () => { clearTimeout(t); t = null; };
-  const fire = () => { clearTimeout(late); late = null; held = false; el.classList.remove('ready'); onHold(); };
-  el.addEventListener('pointerdown', e => { held = false; armed = true; x0 = e.clientX; y0 = e.clientY; stop(); clearTimeout(late); t = setTimeout(() => { held = true; t = null; el.classList.add('ready'); }, 450); });
-  el.addEventListener('pointermove', e => { if (armed && Math.hypot(e.clientX - x0, e.clientY - y0) > 12) { stop(); armed = false; held = false; el.classList.remove('ready'); } });
-  el.addEventListener('pointerup', () => { stop(); if (held) late = setTimeout(fire, 150); }); // held very long, iOS may send no tap: open the picker anyway
-  el.addEventListener('pointercancel', () => { stop(); armed = false; held = false; el.classList.remove('ready'); });
-  el.addEventListener('contextmenu', e => e.preventDefault());
-  el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap(); } });
-  el.addEventListener('click', e => {
-    if (e.target.classList.contains('hz')) return; // the hidden switch flipping
-    if (held) { fire(); return; } // let the switch flip: the buzz
-    e.preventDefault(); const ok = armed || e.detail === 0; armed = false; if (ok) onTap();
-  });
+function pickBtn(el, open) {
+  // Clock in / out and breaks never act straight away: any tap opens the time wheel.
+  // The tap is left to flip the button's hidden switch, which is what makes iOS buzz.
+  el.addEventListener('click', e => { if (e.target.classList.contains('hz')) return; open(); });
+  el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
 }
 const HZ = '<input type="checkbox" switch class="hz" tabindex="-1" aria-hidden="true">';
 // Don't rebuild a page under a finger that is pressing: wait until it lifts (and its click has run).
@@ -129,15 +117,18 @@ function toast(msg, undo) {
 }
 
 // ---------- sheet ----------
+let sheetBack = null; // set while a card is a step inside another card: pulling down or tapping outside goes back to it
+function dismissSheet() { if (sheetBack) { const b = sheetBack; sheetBack = null; b(); } else closeSheet(); }
 function openSheet(html, bind) {
+  sheetBack = null;
   const sh = $('sheet'); if (!sh.classList.contains('on')) { sh.classList.remove('pop'); sheetAt = Date.now(); } sh.style.transform = ''; sh.onclick = sh.oninput = sh.onchange = null; sh.innerHTML = '<div class="grab"></div>' + html;
   $('scrim').hidden = false; requestAnimationFrame(() => sh.classList.add('on'));
   bind && bind(sh);
 }
 let sheetAt = 0;
-function closeSheet() { const li = $('leftIn'); if (li && $('sheet').classList.contains('on')) li.dispatchEvent(new Event('blur')); $('sheet').classList.remove('on', 'pop'); $('scrim').hidden = true; }
+function closeSheet() { sheetBack = null; const li = $('leftIn'); if (li && $('sheet').classList.contains('on')) li.dispatchEvent(new Event('blur')); $('sheet').classList.remove('on', 'pop'); $('scrim').hidden = true; }
 // a tap that lands on the dimmed background while the card is still sliding up doesn't close it
-$('scrim').onclick = () => { if (Date.now() - sheetAt > 400) closeSheet(); };
+$('scrim').onclick = () => { if (Date.now() - sheetAt > 400) dismissSheet(); };
 $('sheet').addEventListener('animationend', () => $('sheet').classList.remove('pop'));
 
 // ---------- Jobs list ----------
@@ -255,12 +246,12 @@ function renderJob() {
     <div class="dtitle">${esc(j.title)}</div>
     ${factsHtml(j)}
     <div class="clockarea">
-    ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>${Date.now() - new Date(run.start_at) > 14 * 36e5 ? `<p class="warn">Clocked in since ${sinceT(run.start_at)}. Forgot to clock out? Hold Clock out to pick when you stopped.</p>` : ''}
-      <label class="clockbig stop hold" id="clockOut" role="button" tabindex="0">${HZ}Clock out <span class="more">⋯</span><small>hold to pick the time</small></label>
-      <div class="btnrow one"><label class="btn2 brkbtn hold" id="breakBtn" role="button" tabindex="0">${HZ}${onBreak ? 'End break' : 'Start break'} <span class="more">⋯</span></label></div>
+    ${run ? `<div class="timer"><div class="big" id="tBig"></div><small id="tSub"></small></div>${Date.now() - new Date(run.start_at) > 14 * 36e5 ? `<p class="warn">Clocked in since ${sinceT(run.start_at)}. Forgot to clock out? Tap Clock out and pick when you stopped.</p>` : ''}
+      <label class="clockbig stop hold" id="clockOut" role="button" tabindex="0">${HZ}Clock out</label>
+      <div class="btnrow one"><label class="btn2 brkbtn hold" id="breakBtn" role="button" tabindex="0">${HZ}${onBreak ? 'End break' : 'Start break'}</label></div>
       <div class="btnrow"><button class="btn2 sm" id="adjustIn">Change clock-in</button>${onBreak ? '<button class="btn2 sm" id="adjustBrk">Change break start</button>' : `<button class="btn2 sm" id="addEntry2">Add entry</button>`}</div>`
     : otherRun ? `<p class="note">You're clocked in on ${esc(otherRun.title)}. Clock out there first.</p><button class="btn2" style="width:100%" id="goRun">Go to ${esc(otherRun.title)}</button><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`
-    : `<label class="clockbig hold" id="clockIn" role="button" tabindex="0">${HZ}Clock in <span class="more">⋯</span><small>${roundOn() ? 'at ' + fmtT(nowISO()) + ' · ' : ''}hold to pick the time</small></label><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`}
+    : `<label class="clockbig hold" id="clockIn" role="button" tabindex="0">${HZ}Clock in</label><div class="btnrow one"><button class="btn2 sm" id="addEntry">Add entry</button></div>`}
     </div>
     <button class="statusbtn" id="jStatus"><span>${ST[j.status].e}&nbsp;&nbsp;${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}</span><span>Change</span></button>
     <div class="card notes"><textarea id="jNotes" rows="1" placeholder="Notes: invoices sent, what's left to bill…">${esc(j.notes || '')}</textarea></div>
@@ -278,14 +269,12 @@ function renderJob() {
   if ($('addEntry')) $('addEntry').onclick = () => editEntry(null, j.id);
   $('s-job').querySelectorAll('[data-setedit]').forEach(b => b.onclick = () => editJob(j.id));
   if ($('clockIn')) {
-    const pickIn = () => askTime('Clock in at', nowISO(), t => clockIn(j.id, t));
-    holdable($('clockIn'), () => clockIn(j.id, nowISO()), pickIn);
+    pickBtn($('clockIn'), () => askTime('Clock in at', nowISO(), t => clockIn(j.id, t)));
   }
   if ($('goRun')) $('goRun').onclick = () => openJob(otherRun.id);
   if (run) {
-    const pickOut = () => askTime('Clock out at', nowISO(), t => clockOut(run, t));
-    holdable($('clockOut'), () => clockOut(run, nowISO()), pickOut);
-    holdable($('breakBtn'), () => toggleBreak(run, nowISO()), () => askTime(onBreak ? 'End break at' : 'Start break at', nowISO(), t => toggleBreak(run, t)));
+    pickBtn($('clockOut'), () => askTime('Clock out at', nowISO(), t => clockOut(run, t), null, { ahead: END_AHEAD }));
+    pickBtn($('breakBtn'), () => askTime(onBreak ? 'End break at' : 'Start break at', nowISO(), t => toggleBreak(run, t), null, onBreak ? { ahead: END_AHEAD } : null));
     $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => {
       if ((run.breaks || []).some(b => new Date(b.start) < new Date(t))) { toast('That’s after a break started'); return; }
       if (future(t)) { toast('That’s in the future'); return; }
@@ -351,7 +340,9 @@ function entryRowInner(e, withJob) {
 }
 
 // ---------- clocking ----------
-const future = t => new Date(t) - Date.now() > 15 * 6e4;
+const future = (t, ahead = 15) => new Date(t) - Date.now() > ahead * 6e4; // starts: up to 15 min ahead
+const END_AHEAD = 12 * 60; // ends and clock-outs: up to 12 hours ahead ("I'm stopping at 6")
+const aheadText = a => a >= 60 ? (a / 60) + ' hours' : a + ' min';
 function clockIn(jobId, t) {
   if (M.running) { toast('Already clocked in'); return; }
   if (future(t)) { toast('That’s in the future'); return; }
@@ -360,7 +351,7 @@ function clockIn(jobId, t) {
 }
 function clockOut(run, t) {
   if (new Date(t) < new Date(run.start_at)) { toast('Clock-out has to be after clock-in'); return; }
-  if (future(t)) { toast('That’s in the future'); return; }
+  if (future(t, END_AHEAD)) { toast('That’s more than 12 hours ahead'); return; }
   const ob = (run.breaks || []).find(b => !b.end);
   if (ob && new Date(t) < new Date(ob.start)) { toast('That’s before your break started at ' + fmtT(ob.start)); return; }
   if ((run.breaks || []).some(b => b.end && new Date(b.end) > new Date(t))) { toast('That’s before a break ended'); return; }
@@ -376,7 +367,7 @@ function clockOut(run, t) {
 function toggleBreak(run, t) {
   const br = [...(run.breaks || [])]; const open = br.findIndex(b => !b.end);
   if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return; }
-  if (future(t)) { toast('That’s in the future'); return; }
+  if (future(t, open >= 0 ? END_AHEAD : 15)) { toast(open >= 0 ? 'That’s more than 12 hours ahead' : 'That’s in the future'); return; }
   if (open >= 0) { if (new Date(t) < new Date(br[open].start)) { toast('That’s before the break started'); return; } br[open] = { ...br[open], end: t }; }
   else br.push({ start: t, end: null });
   S.put('entries', { ...run, breaks: br }); toast(open >= 0 ? 'Break ended ' + fmtT(t) : 'On break from ' + fmtT(t));
@@ -395,25 +386,28 @@ function agoText(x) {
     : D < 60 ? Math.round(D) + ' days' : D < 730 ? Math.round(D / 30.4) + ' months' : Math.round(D / 365) + ' years';
   return m > 0 ? s + ' ago' : 'in ' + s;
 }
-function askTime(title, initial, done, back) {
+function askTime(title, initial, done, back, opt) {
+  const ahead = (opt && opt.ahead) || 15;
   const st = roundOn() ? 15 : 5, IH = 44;
   let cur = new Date(Math.round(new Date(initial).getTime() / (st * 6e4)) * st * 6e4);
   const startOf = x => { const y = new Date(x); y.setHours(0, 0, 0, 0); return y; };
-  const days = []; for (let i = 1; i >= -6; i--) { const y = startOf(new Date()); y.setDate(y.getDate() + i); days.push(y); }
-  if (!days.some(x => +x === +startOf(cur))) days.push(startOf(cur));
+  const days = []; for (let i = -6; i <= 1; i++) { const y = startOf(new Date()); y.setDate(y.getDate() + i); days.push(y); } // oldest left, Tomorrow far right
+  if (!days.some(x => +x === +startOf(cur))) days.unshift(startOf(cur));
   const slots = []; for (let m = 0; m < 1440; m += st) slots.push(m);
   const lab = m => { const x = new Date(2000, 0, 1, 0, m); return fmtT(x.toISOString()); };
   openSheet(`<div class="sheethead"><button id="tCancel">${back ? 'Back' : 'Cancel'}</button><h3>${title}</h3><button id="tOk">Done</button></div>
     <div class="when" id="tWhen"></div>
-    <div class="chips days" id="tDays" style="margin:0 -16px 10px">${days.map(x => `<button class="chip" data-day="${+x}">${dayLabel(x)}</button>`).join('')}<label class="chip">Other date…<input type="date" id="tDate"></label></div>
-    <div class="wheelbox"><div class="band"></div><div class="wheel" id="tWheel"><div class="pad"></div>${slots.map(m => `<div class="wi" data-m="${m}">${lab(m)}</div>`).join('')}<div class="pad"></div></div></div>
+    <div class="chips days" id="tDays" style="margin:0 -16px 10px"><label class="chip">Other date…<input type="date" id="tDate"></label>${days.map(x => `<button class="chip" data-day="${+x}">${dayLabel(x)}</button>`).join('')}</div>
+    <div class="wheelrow"><div class="wheelbox"><div class="band"></div><div class="wheel" id="tWheel"><div class="pad"></div>${slots.map(m => `<div class="wi" data-m="${m}">${lab(m)}</div>`).join('')}<div class="pad"></div></div></div>
+      <div class="ampm" id="tAmPm"><button data-ap="0">AM</button><button data-ap="1">PM</button></div></div>
     <button class="tgo ${/clock(ed)? in/i.test(title) ? 'go' : /clock out/i.test(title) ? 'stop' : /break/i.test(title) ? 'brk' : ''}" id="tGo"><b id="tGoL"></b><small id="tAgo"></small></button>`,
     sh => {
       const wh = $('tWheel'); let lock = false;
       const show = () => {
         $('tWhen').textContent = fmtWhen(cur.toISOString());
-        const far = future(cur); $('tGo').classList.toggle('off', far); $('tOk').disabled = far;
-        $('tGoL').textContent = far ? 'Too far ahead' : title + ' ' + fmtT(cur.toISOString()); $('tAgo').textContent = far ? 'Pick a time up to 15 min from now' : agoText(cur);
+        const far = future(cur, ahead); $('tGo').classList.toggle('off', far); $('tOk').disabled = far;
+        $('tGoL').textContent = far ? 'Too far ahead' : title + ' ' + fmtT(cur.toISOString()); $('tAgo').textContent = far ? `Pick a time up to ${aheadText(ahead)} from now` : agoText(cur);
+        const pm = cur.getHours() >= 12; $('tAmPm').querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.ap === '1') === pm));
         const k = +startOf(cur); sh.querySelectorAll('[data-day]').forEach(b => b.classList.toggle('on', +b.dataset.day === k));
         const mins = cur.getHours() * 60 + cur.getMinutes(); wh.querySelectorAll('.wi').forEach(w => w.classList.toggle('on', +w.dataset.m === mins));
       };
@@ -426,9 +420,12 @@ function askTime(title, initial, done, back) {
       wh.onclick = e => { const w = e.target.closest('.wi'); if (!w) return; const x = startOf(cur); x.setMinutes(+w.dataset.m); cur = x; show(); toSlot(true); };
       $('tDays').onclick = e => { const b = e.target.closest('[data-day]'); if (!b) return; const x = new Date(+b.dataset.day); x.setHours(cur.getHours(), cur.getMinutes()); cur = x; show(); };
       $('tDate').onchange = () => { const v = $('tDate').value; if (!v) return; const [y, mo, dd] = v.split('-').map(Number); const x = new Date(y, mo - 1, dd, cur.getHours(), cur.getMinutes()); cur = x; show(); };
+      $('tAmPm').onclick = e => { const b = e.target.closest('[data-ap]'); if (!b) return; const pm = cur.getHours() >= 12; if ((b.dataset.ap === '1') === pm) return;
+        const x = new Date(cur); x.setHours(cur.getHours() + (pm ? -12 : 12)); cur = x; show(); toSlot(true); };
       $('tCancel').onclick = () => back ? back() : closeSheet();
-      $('tOk').onclick = $('tGo').onclick = () => { if (future(cur)) return; const v = cur.toISOString(); if (back) done(v); else { closeSheet(); done(v); } };
-      show(); requestAnimationFrame(() => toSlot(false));
+      if (back) sheetBack = back;
+      $('tOk').onclick = $('tGo').onclick = () => { if (future(cur, ahead)) return; const v = cur.toISOString(); if (back) done(v); else { closeSheet(); done(v); } };
+      show(); requestAnimationFrame(() => { toSlot(false); const dd = $('tDays'), on = dd.querySelector('.chip.on'); if (on) dd.scrollLeft = on.offsetLeft - dd.clientWidth / 2 + on.offsetWidth / 2; });
     });
 }
 
@@ -532,20 +529,70 @@ function editEntry(id, jobId) {
   const jobs = [...M.jobs].sort((a, b) => b.last.localeCompare(a.last));
   const OTS = [[null, 'None'], [1.5, '1.5x'], [2, '2x']];
   const custom = e.ot_rate != null && !OTS.some(o => o[0] === +e.ot_rate);
-  const tb = (k, v, lbl) => `<button class="tbtn" data-t="${k}" data-l="${lbl}">${fmtWhen(v)}</button>`;
-  let overlapOk = null;
+  const sameDay = (x, y) => dayKey(d(x)) === dayKey(d(y));
+  // a time, with its day only when it isn't the entry's day
+  const tt = v => (sameDay(v, e.start_at) ? '' : d(v).toLocaleDateString('en-US', { weekday: 'short' }) + ' ') + fmtT(v);
+  const pill = (k, v, lbl) => `<button class="pill" data-t="${k}" data-l="${lbl}">${tt(v)}</button>`;
+  const mins = m => m >= 60 ? hrs(m / 60) : Math.round(m) + ' min';
+  const brkMin = b => Math.max(0, ((b.end ? new Date(b.end) : new Date()) - new Date(b.start)) / 6e4);
+  const dayTitle = () => { const x = d(e.start_at); return x.toLocaleDateString('en-US', x.getFullYear() === new Date().getFullYear() ? { weekday: 'long', month: 'short', day: 'numeric' } : { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
+  let overlapOk = null, stash = null;
+  const read = () => { // keep what was typed on the main view before moving to another step
+    if (!$('eJob')) return;
+    e.job_id = $('eJob').value; e.comment = $('eCom').value.trim() || null;
+    const on = $('eOt').querySelector('.on')?.dataset.o;
+    e.ot_rate = on === 'c' ? num($('eOtV').value) : on ? +on : null;
+    if (e.ot_rate != null && e.ot_rate <= 1) e.ot_rate = null;
+  };
+  const pickTime = (k, lbl, backTo) => {
+    const get = k === 'start' ? e.start_at : k === 'end' ? e.end_at : e.breaks[+k.slice(2)][k[1] === 's' ? 'start' : 'end'];
+    const isEnd = k === 'end' || k[1] === 'e';
+    askTime(lbl, get || nowISO(), v => {
+      if (k === 'start') e.start_at = v; else if (k === 'end') e.end_at = v; else e.breaks[+k.slice(2)][k[1] === 's' ? 'start' : 'end'] = v;
+      backTo();
+    }, backTo, isEnd ? { ahead: END_AHEAD } : null);
+  };
+  const quarter = () => roundOn() ? 15 : 5;
+  const addBreak = () => { // a break in the middle of the entry, on quarter hours: 30 min, shorter if the entry is short
+    const a = +new Date(e.start_at), z = e.end_at ? +new Date(e.end_at) : Math.max(a, Date.now()), F = quarter() * 6e4;
+    const len = Math.max(F, Math.min(30 * 6e4, Math.floor((z - a) / 3 / F) * F)), st = Math.max(a, Math.round((a + (z - a - len) / 2) / F) * F);
+    e.breaks.push({ start: new Date(st).toISOString(), end: new Date(Math.min(z, st + len)).toISOString() });
+    return e.breaks.length - 1;
+  };
+  const brkOk = b => !(b.end && new Date(b.end) < new Date(b.start)) && !(new Date(b.start) < new Date(e.start_at)) && !(e.end_at && b.end && new Date(b.end) > new Date(e.end_at));
+
+  // ---- one break, as a step inside the editor ----
+  const drawBreak = i => openSheet(`<div class="sheethead"><button id="bBack">Back</button><h3>Edit break</h3><button id="bDone">Done</button></div>
+    <div class="subtitle">${esc(dayTitle())}</div>
+    <div class="card">
+      <div class="line"><span>Start</span>${pill('bs' + i, e.breaks[i].start, 'Break start')}</div>
+      <div class="line"><span>End</span>${e.breaks[i].end ? pill('be' + i, e.breaks[i].end, 'Break end') : '<span class="v">On break now</span>'}</div>
+      <div class="line"><span>Length</span><span class="v">${mins(brkMin(e.breaks[i]))}</span></div>
+    </div>
+    <div class="label">Quick length</div>
+    <div class="seg wide" id="bLen">${[15, 30, 45, 60].map(m => `<button data-m="${m}" class="${e.breaks[i].end && Math.round(brkMin(e.breaks[i])) === m ? 'on' : ''}">${m === 60 ? '1 hour' : m + ' min'}</button>`).join('')}</div>
+    <button class="danger" id="bDel">Remove break</button>`, sh => {
+    sheetBack = done;
+    sh.querySelectorAll('[data-t]').forEach(x => x.onclick = () => pickTime(x.dataset.t, x.dataset.l, () => drawBreak(i)));
+    $('bLen').onclick = ev => { const x = ev.target.closest('[data-m]'); if (!x) return; e.breaks[i].end = new Date(+new Date(e.breaks[i].start) + x.dataset.m * 6e4).toISOString(); drawBreak(i); };
+    $('bDel').onclick = () => { e.breaks.splice(i, 1); draw(); };
+    $('bBack').onclick = $('bDone').onclick = done;
+    function done() { if (!brkOk(e.breaks[i])) { toast(e.breaks[i].end && new Date(e.breaks[i].end) < new Date(e.breaks[i].start) ? 'The break ends before it starts' : 'The break has to be inside the entry'); return; } draw(); }
+  });
+
+  // ---- the editor ----
   const draw = () => openSheet(`<div class="sheethead"><button id="eCancel">Cancel</button><h3>${isNew ? 'Add entry' : 'Edit entry'}</h3><button id="eSave">Save</button></div>
+    <div class="subtitle">${esc(dayTitle())}</div>
     <div class="card">
       <div class="line"><span>Job</span><select id="eJob">${jobs.map(j => `<option value="${j.id}" ${j.id === e.job_id ? 'selected' : ''}>${esc(j.client.code)} ${esc(j.title)}</option>`).join('')}</select></div>
-      <div class="line"><span>Start</span>${tb('start', e.start_at, 'Start')}</div>
-      <div class="line"><span>End</span>${e.end_at ? tb('end', e.end_at, 'End') : '<span class="v">Still clocked in</span>'}</div>
-      <div class="line"><span>Hours</span><span class="v" id="eHrs"></span></div>
+      <div class="line"><span>Start</span>${pill('start', e.start_at, 'Start')}</div>
+      <div class="line"><span>End</span>${e.end_at ? pill('end', e.end_at, 'End') : '<span class="v">Still clocked in</span>'}</div>
+      <div class="line stack2"><span>Worked</span><span class="v strong" id="eHrs"></span></div>
+      <div class="math" id="eMath"></div>
     </div>
     <div class="label">Breaks</div>
-    <div class="card" id="eBreaks">${e.breaks.map((b, i) => `<div class="brk">
-      <label>Start ${tb('bs' + i, b.start, 'Break start')}</label><button class="x" data-bx="${i}">Remove</button>
-      <label>End ${b.end ? tb('be' + i, b.end, 'Break end') : '<span>on break now</span>'}</label></div>`).join('') || '<div class="line"><span class="v">No breaks</span></div>'}</div>
-    <button class="ghost" id="eAddBrk">Add break</button>
+    <div class="card" id="eBreaks">${e.breaks.map((b, i) => `<button class="brow" data-b="${i}"><span class="bt">${tt(b.start)} – ${b.end ? tt(b.end) : 'now'}</span><span class="bl">${mins(brkMin(b))}</span><span class="chev">›</span></button>`).join('')}
+      <button class="brow add" id="eAddBrk">+ Add break</button></div>
     <div class="label">Overtime rate</div>
     <div class="card"><div class="line"><span>Whole entry at</span><div class="seg" id="eOt">${OTS.map(([v, l]) => `<button data-o="${v ?? ''}" class="${(e.ot_rate ?? null) === v || (v == null && e.ot_rate == null) ? 'on' : ''}">${l}</button>`).join('')}<button data-o="c" class="${custom ? 'on' : ''}">Other</button></div></div>
       <div class="line" id="eOtC" ${custom ? '' : 'hidden'}><span>Custom rate</span><input id="eOtV" inputmode="decimal" placeholder="e.g. 1.25" value="${custom ? e.ot_rate : ''}"></div></div>
@@ -553,35 +600,25 @@ function editEntry(id, jobId) {
     <div class="label">Note</div>
     <div class="card"><div class="line"><textarea id="eCom" rows="2" placeholder="Optional. Included in exports when Notes is on.">${esc(e.comment || '')}</textarea></div></div>
     ${isNew ? '' : '<button class="danger" id="eDel">Delete entry</button>'}`, sh => {
-    const read = () => {
-      e.job_id = $('eJob').value; e.comment = $('eCom').value.trim() || null;
-      const on = $('eOt').querySelector('.on')?.dataset.o;
-      e.ot_rate = on === 'c' ? num($('eOtV').value) : on ? +on : null;
-      if (e.ot_rate != null && e.ot_rate <= 1) e.ot_rate = null;
+    const upd = () => {
+      read(); $('eHrs').textContent = hrs(I.entryHours(e));
+      const span = ((e.end_at ? new Date(e.end_at) : new Date()) - new Date(e.start_at)) / 36e5, bm = e.breaks.reduce((t, b) => t + brkMin(b), 0);
+      $('eMath').textContent = bm ? `${hrs(span)} clocked − ${mins(bm)} break${e.breaks.length > 1 ? 's' : ''}` : '';
+      $('eMath').hidden = !bm;
     };
-    const upd = () => { read(); $('eHrs').textContent = hrs(I.entryHours(e)); };
     sh.oninput = upd; upd(); grow($('eCom'));
     $('eOt').onclick = ev => { const b = ev.target.closest('[data-o]'); if (!b) return; $('eOt').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); $('eOtC').hidden = b.dataset.o !== 'c'; if (b.dataset.o === 'c') $('eOtV').focus(); upd(); };
-    sh.querySelectorAll('[data-t]').forEach(b => b.onclick = () => {
-      read(); const k = b.dataset.t;
-      const get = k === 'start' ? e.start_at : k === 'end' ? e.end_at : e.breaks[+k.slice(2)][k[1] === 's' ? 'start' : 'end'];
-      askTime(b.dataset.l, get, v => {
-        if (k === 'start') e.start_at = v; else if (k === 'end') e.end_at = v; else e.breaks[+k.slice(2)][k[1] === 's' ? 'start' : 'end'] = v;
-        draw();
-      }, draw);
-    });
+    sh.querySelectorAll('.pill[data-t]').forEach(b => b.onclick = () => { read(); pickTime(b.dataset.t, b.dataset.l, draw); });
+    sh.querySelectorAll('[data-b]').forEach(b => b.onclick = () => { read(); drawBreak(+b.dataset.b); });
+    $('eAddBrk').onclick = () => { read(); drawBreak(addBreak()); };
     $('eCancel').onclick = closeSheet;
-    $('eAddBrk').onclick = () => { // a 30-minute break in the middle of the entry (shorter if the entry is short)
-      read(); const a = +new Date(e.start_at), z = e.end_at ? +new Date(e.end_at) : Math.max(a, Date.now()), F = 5 * 6e4;
-      const len = Math.max(F, Math.min(30 * 6e4, Math.floor((z - a) / 3 / F) * F)), st = Math.max(a, Math.round((a + (z - a - len) / 2) / F) * F);
-      e.breaks.push({ start: new Date(st).toISOString(), end: new Date(Math.min(z, st + len)).toISOString() }); draw(); };
-    sh.querySelectorAll('[data-bx]').forEach(x => x.onclick = () => { read(); e.breaks.splice(+x.dataset.bx, 1); draw(); });
     $('eSave').onclick = () => {
       read();
       if (e.end_at && new Date(e.end_at) <= new Date(e.start_at)) { toast('End has to be after start'); return; }
       if (e.breaks.some(b => b.end && new Date(b.end) < new Date(b.start))) { toast('A break ends before it starts'); return; }
-      if (e.breaks.some(b => new Date(b.start) < new Date(e.start_at) || (e.end_at && b.end && new Date(b.end) > new Date(e.end_at)))) { toast('Breaks have to be between start and end'); return; }
-      if ([e.start_at, e.end_at, ...e.breaks.flatMap(b => [b.start, b.end])].some(x => x && future(x))) { toast('That’s in the future. Pick a time up to 15 min from now.'); return; }
+      if (e.breaks.some(b => !brkOk(b))) { toast('Breaks have to be between start and end'); return; }
+      if ([e.start_at, ...e.breaks.map(b => b.start)].some(x => x && future(x))) { toast('A start is in the future. Pick a time up to 15 min from now.'); return; }
+      if ([e.end_at, ...e.breaks.map(b => b.end)].some(x => x && future(x, END_AHEAD))) { toast('An end is more than 12 hours ahead'); return; }
       const sb = [...e.breaks].sort((x, y) => x.start.localeCompare(y.start));
       if (sb.some((b, i) => i && (!sb[i - 1].end || new Date(sb[i - 1].end) > new Date(b.start)))) { toast('Two breaks overlap'); return; }
       const a = new Date(e.start_at), z = e.end_at ? new Date(e.end_at) : new Date();
@@ -936,7 +973,7 @@ $('s-jobs').addEventListener('scroll', azPlace, { passive: true });
     sh.style.transition = ''; $('scrim').style.opacity = '';
     const v = dy / Math.max(1, Date.now() - t0);
     sh.style.transform = '';
-    if (dy > 110 || (v > .5 && dy > 30)) closeSheet();
+    if (dy > 110 || (v > .5 && dy > 30)) dismissSheet();
   };
   sh.addEventListener('touchend', end); sh.addEventListener('touchcancel', end);
   sh.addEventListener('click', ev => { if (swallow) { ev.stopPropagation(); ev.preventDefault(); } }, true);
@@ -955,12 +992,12 @@ function jobPeek(id) {
     ${j.notes ? `<div class="pnote">${esc(j.notes)}</div>` : ''}
     <div class="month">${recent.length ? 'Recent time' : 'No time yet'}</div>
     ${recent.length ? `<div class="list">${recent.map(e => entryRowInner(e)).join('')}</div>` : ''}
-    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<label class="btn2 stop hold" id="pOut" role="button" tabindex="0">' + HZ + 'Clock out <span class="more">⋯</span></label>' : M.running ? '' : '<label class="btn2 go hold" id="pIn" role="button" tabindex="0">' + HZ + 'Clock in <span class="more">⋯</span></label>'}</div>
+    <div class="btnrow${run || !M.running ? '' : ' one'}"><button class="btn2" id="pOpen">Open job</button>${run ? '<label class="btn2 stop hold" id="pOut" role="button" tabindex="0">' + HZ + 'Clock out</label>' : M.running ? '' : '<label class="btn2 go hold" id="pIn" role="button" tabindex="0">' + HZ + 'Clock in</label>'}</div>
   </div>`, sh => {
     sh.classList.add('pop');
     $('pOpen').onclick = () => { closeSheet(); openJob(j.id); };
-    if ($('pIn')) holdable($('pIn'), () => { if (clockIn(j.id, nowISO())) openJob(j.id); }, () => askTime('Clock in at', nowISO(), t => { if (clockIn(j.id, t)) openJob(j.id); }));
-    if ($('pOut')) holdable($('pOut'), () => clockOut(M.running, nowISO()), () => askTime('Clock out at', nowISO(), t => clockOut(M.running, t)));
+    if ($('pIn')) pickBtn($('pIn'), () => askTime('Clock in at', nowISO(), t => { if (clockIn(j.id, t)) openJob(j.id); }));
+    if ($('pOut')) pickBtn($('pOut'), () => askTime('Clock out at', nowISO(), t => clockOut(M.running, t), null, { ahead: END_AHEAD }));
     sh.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { closeSheet(); openJob(j.id); });
   });
 }
