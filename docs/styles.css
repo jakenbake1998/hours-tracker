@@ -243,7 +243,7 @@ input,textarea{-webkit-user-select:text;user-select:text;-webkit-touch-callout:d
 .tgo.brk{background:#F5C431;color:#1E1600}
 .tgo:active{filter:brightness(1.1)}
 .az{position:absolute;right:0;top:calc(env(safe-area-inset-top) + 140px);bottom:calc(env(safe-area-inset-bottom) + 96px);width:24px;display:flex;flex-direction:column;justify-content:center;align-items:center;z-index:4;touch-action:none;border-radius:12px}
-.az span{font-size:11px;font-weight:700;color:var(--link);line-height:1;padding:2px 6px}
+.az span{font-size:11px;font-weight:700;color:var(--link);line-height:1;padding:2px 6px;flex:0 1 15px;min-height:0;display:flex;align-items:center;overflow:hidden}
 .az.act{background:rgba(255,255,255,.07)}
 .azon #jobList{margin-right:10px}
 @media (prefers-reduced-motion:reduce){.sheet.pop.on{animation:none}#jobList .row,#jobList .row.pressing{transition:none;transform:none}}
@@ -286,3 +286,11 @@ label.hold{display:block;position:relative;text-align:center;cursor:pointer}
 .brow:active,.pill:active{filter:brightness(1.2)}
 .seg.wide{display:flex;margin-bottom:14px}
 .seg.wide button{flex:1;padding:10px 0}
+
+/* batch 9 */
+#syncBar{position:fixed;left:12px;right:12px;bottom:calc(env(safe-area-inset-bottom) + 76px);z-index:6;background:#4a1d1d;border:1px solid #8a3a3a;color:#ffd9d9;border-radius:var(--r-md);padding:10px 12px;font-size:13px;display:flex;gap:10px;align-items:center;justify-content:space-between}
+#syncBar[hidden]{display:none}
+#syncBar .sbb{display:flex;gap:6px;flex-shrink:0}
+#syncBar button{background:rgba(255,255,255,.12);color:#fff;border-radius:8px;padding:6px 10px;font-weight:600;font-size:13px}
+.screen.under.live{pointer-events:auto}
+.entry .nd{color:var(--muted);font-size:11px}

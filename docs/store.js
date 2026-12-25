@@ -20,23 +20,39 @@
     demo, sb,
     data: load('cache', { clients: [], jobs: [], entries: [], settings: { id: 1, data: {} } }),
     outbox: load('outbox', []),
+    failed: load('failed', []), // changes the database refused (kept, shown, can be retried or dropped)
     ver: 0,
     status: 'idle', // idle | syncing | offline | error
     lastError: null,
     listeners: new Set(),
     onChange(fn) { this.listeners.add(fn); },
     emit() { this.listeners.forEach(fn => fn()); },
-    persist() { keep('cache', this.data); keep('outbox', this.outbox); },
+    persist() { keep('cache', this.data); keep('outbox', this.outbox); keep('failed', this.failed); },
     uuid() { return crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }); },
 
     // ---- auth ----
-    async session() { if (demo) return { user: { email: 'demo' } }; const { data } = await sb.auth.getSession(); return data.session; },
+    async session() {
+      if (demo) return { user: { email: 'demo' } };
+      try { const { data } = await sb.auth.getSession(); if (data.session) return data.session; } catch {}
+      // no signal and the login needs refreshing: open with the saved copy instead of the sign-in screen
+      const saved = Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k));
+      return saved && this.data.jobs.length && !navigator.onLine ? { offline: true } : null;
+    },
     async signIn(email, password) { const { error } = await sb.auth.signInWithPassword({ email, password }); if (error) throw error; },
     async signUp(email, password) {
       const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
       if (error) throw error; return !!data.session;
     },
-    async signOut() { if (!demo) await sb.auth.signOut(); localStorage.removeItem(P + 'cache'); localStorage.removeItem(P + 'outbox'); location.reload(); },
+    async signOut() {
+      if (!demo) {
+        await this.flush();
+        const left = this.outbox.length + this.failed.length;
+        if (left && !confirm(`${left} change${left === 1 ? " hasn't" : "s haven't"} been saved online yet and will be lost. Sign out anyway?`)) return;
+        const { error } = await sb.auth.signOut();
+        if (error && navigator.onLine) { alert('Could not sign out: ' + error.message); return; }
+      }
+      ['cache', 'outbox', 'failed'].forEach(k => localStorage.removeItem(P + k)); location.reload();
+    },
 
     // ---- reading ----
     async refresh() {
@@ -49,7 +65,7 @@
         for (const t of TABLES) {
           const rows = []; let from = 0;
           for (;;) {
-            const { data, error } = await sb.from(t).select('*').range(from, from + 999);
+            const { data, error } = await sb.from(t).select('*').order('id').range(from, from + 999); // fixed order, so pages never overlap or skip
             if (error) throw error;
             rows.push(...data); if (data.length < 1000) break; from += 1000;
           }
@@ -88,13 +104,19 @@
             ? sb.from(op.table).upsert(op.row)
             : sb.from(op.table).delete().eq('id', op.id);
           const { error } = await q;
-          if (error) throw error;
+          if (error) {
+            if (!refused(error)) throw error; // no signal or login refresh: try again later, in order
+            // the database said no (e.g. the job was deleted on another device): set it aside so later changes still save
+            this.failed.push({ ...op, why: error.message || String(error), at: new Date().toISOString() });
+          }
           this.outbox.shift(); this.persist();
         }
-        this.status = 'idle'; this.lastError = null;
+        this.status = this.failed.length ? 'error' : 'idle'; this.lastError = this.failed.length ? this.failed[this.failed.length - 1].why : null;
       } catch (e) { this.fail(e); }
       this.flushing = false; this.emit();
     },
+    retryFailed() { this.outbox.push(...this.failed.map(({ why, at, ...op }) => op)); this.failed = []; this.persist(); this.emit(); return this.flush().then(() => this.refresh()); },
+    dropFailed() { this.failed = []; this.status = 'idle'; this.lastError = null; this.persist(); this.emit(); return this.refresh(); },
     fail(e) {
       const offline = !navigator.onLine || /fetch|network|Load failed/i.test(e?.message || '');
       this.status = offline ? 'offline' : 'error';
@@ -104,6 +126,7 @@
 
     // ---- import (bulk, skips anything already imported) ----
     async importRows({ clients, jobs, entries }, progress) {
+      this.ver++;
       const haveClient = new Set(this.data.clients.map(c => c.id));
       const jobByLegacy = Object.fromEntries(this.data.jobs.filter(j => j.legacy_name).map(j => [j.legacy_name, j]));
       const haveKey = new Set(this.data.entries.map(e => e.legacy_key).filter(Boolean));
@@ -115,19 +138,28 @@
       if (!demo) {
         for (const [t, rows] of sets) {
           for (let i = 0; i < rows.length; i += 400) {
-            const { error } = await sb.from(t).insert(rows.slice(i, i + 400));
+            const part = rows.slice(i, i + 400);
+            const { error } = await sb.from(t).insert(part);
             if (error) throw error;
+            this.data[t].push(...part); this.persist(); // keep what landed, so a retry after a dropped signal skips it
             progress && progress(`${t}: ${Math.min(i + 400, rows.length)} of ${rows.length}`);
           }
         }
       }
-      this.data.clients.push(...newClients); this.data.jobs.push(...newJobs); this.data.entries.push(...newEntries);
+      if (demo) { this.data.clients.push(...newClients); this.data.jobs.push(...newJobs); this.data.entries.push(...newEntries); }
+      this.ver++;
       this.persist(); this.emit();
       return { clients: newClients.length, jobs: newJobs.length, entries: newEntries.length };
     },
   };
   // New columns (update-02.sql) are only sent once used, so sync keeps working before that SQL is run.
   const NEWCOLS = ['notes', 'overtime', 'ot_rate', 'rate'];
+  // a refusal from the database (bad data), as opposed to no signal or an expired login
+  function refused(e) {
+    if (!navigator.onLine || /fetch|network|Load failed|timeout/i.test(e?.message || '')) return false;
+    if (/JWT|PGRST301|401|auth/i.test((e?.code || '') + ' ' + (e?.message || ''))) return false;
+    return !!e?.code;
+  }
   function clean(row) { const r = { ...row }; for (const k of Object.keys(r)) if (k.startsWith('_') || (NEWCOLS.includes(k) && r[k] == null)) delete r[k]; return r; }
 
   addEventListener('online', () => S.flush().then(() => S.refresh()));

@@ -93,6 +93,14 @@
       entries.push({ id: uuid(), job_id: jobs[name].id, start_at: start.toISOString(), end_at: end.toISOString(),
         breaks, comment: r['Comment'] || null, legacy_key: k + '|' + seen[k], _csvHours: parseFloat(r['Duration']), rate: parseFloat(r['Hourly Rate']) || null });
     }
+    // each job's rate: the one with the most hours in its last 30 days of work (so a raise counts, a one-off overtime day doesn't).
+    // Flat-fee jobs keep it too, as "Your hourly rate" for comparing with the fee.
+    for (const j of Object.values(jobs)) {
+      const es = entries.filter(e => e.job_id === j.id); if (!es.length || j.billing === 'none') continue;
+      const last = Math.max(...es.map(e => +new Date(e.start_at))), h = {};
+      for (const e of es) if (e.rate && +new Date(e.start_at) >= last - 30 * 864e5) h[e.rate] = (h[e.rate] || 0) + (e._csvHours || 0);
+      const best = Object.entries(h).sort((a, b) => b[1] - a[1])[0]; if (best && +best[0] <= 200) j.rate = +best[0];
+    }
     // keep a rate on each entry only for jobs whose rate changed over time (e.g. $15 → $25 → $40)
     const rs = {}; for (const e of entries) (rs[e.job_id] ??= new Set()).add(e.rate);
     for (const e of entries) if (rs[e.job_id].size < 2) e.rate = null;
@@ -102,7 +110,11 @@
   function entryHours(e, now) {
     const end = e.end_at ? new Date(e.end_at) : (now || new Date());
     let ms = end - new Date(e.start_at);
-    for (const b of e.breaks || []) ms -= (b.end ? new Date(b.end) : end) - new Date(b.start);
+    for (const b of e.breaks || []) {
+      if (e.end_at) { ms -= (b.end ? new Date(b.end) : end) - new Date(b.start); continue; } // finished: same math as the old app, so old totals match
+      const be = Math.min(b.end ? +new Date(b.end) : +end, +end); // still running: a break that ends later only counts up to now
+      if (be > +new Date(b.start)) ms -= be - +new Date(b.start);
+    }
     return Math.max(0, ms) / 36e5;
   }
 

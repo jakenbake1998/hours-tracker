@@ -48,7 +48,7 @@ const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 function pickBtn(el, open) {
   // Clock in / out and breaks never act straight away: any tap opens the time wheel.
   // The tap is left to flip the button's hidden switch, which is what makes iOS buzz.
-  el.addEventListener('click', e => { if (e.target.classList.contains('hz')) return; open(); });
+  el.addEventListener('click', e => { if (e.target.classList.contains('hz')) return; if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); open(); });
   el.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
 }
 const HZ = '<input type="checkbox" switch class="hz" tabindex="-1" aria-hidden="true">';
@@ -97,11 +97,12 @@ function model() {
   const jobs = S.data.jobs.map(j => {
     const es = (byJob[j.id] || []).sort((a, b) => b.start_at.localeCompare(a.start_at));
     const hours = es.reduce((s, e) => s + I.entryHours(e), 0);
+    const doneH = es.reduce((s, e) => s + (e.end_at ? I.entryHours(e) : 0), 0); // real rate only from finished time
     const P = payParts(j, es); Object.assign(parts, P.per);
     const otHours = Object.values(P.ot).reduce((s, h) => s + h, 0);
     const worth = j.billing !== 'none' && P.hi ? P.D : null;
     const earned = j.billing === 'flat' ? j.fee : j.billing === 'hourly' ? worth : null;
-    return { ...j, client: clientOf(j), entries: es, hours, rLo: P.lo, rHi: P.hi, last: es[0]?.start_at || j.created_at || '', earned, perHr: earned && hours ? earned / hours : null, worth, ot: P.ot, otHours };
+    return { ...j, client: clientOf(j), entries: es, hours, rLo: P.lo, rHi: P.hi, last: es[0]?.start_at || j.created_at || '', earned, perHr: earned && doneH ? earned / doneH : null, worth, ot: P.ot, otHours };
   });
   const running = S.data.entries.find(e => !e.end_at) || null;
   return { jobs, running, parts };
@@ -161,10 +162,11 @@ function row(j, withTag) {
   </label>`;
 }
 let azOn = false;
-const azLetter = c => /^[a-z]/i.test(c) ? c[0].toUpperCase() : '#';
+const fold = x => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").toLowerCase(); // Café = cafe, Joe’s = Joe's
+const azLetter = c => { const f = fold(c); return /^[a-z]/.test(f) ? f[0].toUpperCase() : '#'; };
 function renderJobs() {
-  const q = $('q').value.trim().toLowerCase();
-  const list = M.jobs.filter(j => (filter === 'all' || j.status === filter || (filter === 'open' && (j.status === 'unpaid' || j.status === 'partial'))) && (!q || `${j.client.code} ${j.client.name || ''} ${j.title}`.toLowerCase().includes(q)));
+  const q = fold($('q').value.trim());
+  const list = M.jobs.filter(j => (filter === 'all' || j.status === filter || (filter === 'open' && (j.status === 'unpaid' || j.status === 'partial'))) && (!q || fold(`${j.client.code} ${j.client.name || ''} ${j.title}`).includes(q)));
   $('count').textContent = list.length + (list.length === 1 ? ' job' : ' jobs');
   $('sortBtn').textContent = SORTS[sortMode()];
   const open = M.jobs.filter(j => j.status === 'unpaid' || j.status === 'partial');
@@ -179,22 +181,22 @@ function renderJobs() {
     for (const j of list) { const k = j.client.code; if (!by.has(k)) by.set(k, []); by.get(k).push(j); }
     let groups = [...by.entries()];
     if (mode === 'az') {
-      groups.sort((a, b) => (a[0] === 'Other') - (b[0] === 'Other') || a[0].localeCompare(b[0], undefined, { sensitivity: 'base', numeric: true }));
+      groups.sort((a, b) => (a[0] === 'Other') - (b[0] === 'Other') || (azLetter(a[0]) === '#') - (azLetter(b[0]) === '#') && 0 || (azLetter(b[0]) === '#') - (azLetter(a[0]) === '#') || fold(a[0]).localeCompare(fold(b[0]), undefined, { numeric: true }));
       groups.forEach(g => g[1].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true })));
     } else {
       groups.forEach(g => g[1].sort((a, b) => b.last.localeCompare(a.last)));
       groups.sort((a, b) => (a[0] === 'Other') - (b[0] === 'Other') || b[1][0].last.localeCompare(a[1][0].last));
     }
-    html = groups.map(([code, js]) => `<div class="group" data-l="${azLetter(code)}"><div class="ghead">${tag(js[0].client)}${js[0].client.name ? `<span class="nm">${esc(js[0].client.name)}</span>` : ''}<span class="n">${js.length}</span><span class="bar"></span></div><div class="list">${js.map(j => row(j)).join('')}</div></div>`).join('');
+    html = groups.map(([code, js]) => `<div class="group" data-l="${code === 'Other' ? '' : azLetter(code)}"><div class="ghead">${tag(js[0].client)}${js[0].client.name ? `<span class="nm">${esc(js[0].client.name)}</span>` : ''}<span class="n">${js.length}</span><span class="bar"></span></div><div class="list">${js.map(j => row(j)).join('')}</div></div>`).join('');
   }
   azOn = mode === 'az' && !q && list.length > 15;
-  const ls = azOn ? [...new Set(list.map(j => azLetter(j.client.code)))].sort((a, b) => (a === '#') - (b === '#') || a.localeCompare(b)) : [];
+  const ls = azOn ? [...new Set(list.filter(j => j.client.code !== 'Other').map(j => azLetter(j.client.code)))].sort((a, b) => (b === '#') - (a === '#') || a.localeCompare(b)) : [];
   $('azBar').innerHTML = ls.map(l => `<span data-az="${l}">${l}</span>`).join('');
-  $('azBar').hidden = !(azOn && screen === 'jobs'); $('s-jobs').classList.toggle('azon', azOn); azPlace();
+  $('azBar').hidden = !(azOn && screen === 'jobs'); $('s-jobs').classList.toggle('azon', azOn);
   $('jobList').innerHTML = html || (M.jobs.length
     ? '<p class="note">No jobs match. Clear the search or pick another filter.</p>'
     : '<div class="empty"><b>No jobs yet</b>Tap + to add one, or import your HoursTracker history in Settings.</div>');
-  renderLive(); renderSync();
+  renderLive(); renderSync(); azPlace(); // after the live banner and list are in place
 }
 $('jobList').onclick = e => {
   if (e.target.classList.contains('hz')) return; // the hidden switch flipping (that is the buzz)
@@ -206,11 +208,19 @@ $('jobList').onclick = e => {
 };
 $('jobList').onkeydown = e => { if (e.key === 'Enter' && e.target.dataset.j) openJob(e.target.dataset.j); };
 function renderSync() {
-  const n = S.outbox.length;
+  const n = S.outbox.length, f = S.failed.length;
   $('sync').textContent = S.demo ? 'Demo mode: saved on this device only'
     : S.status === 'offline' ? `Offline. ${n} change${n === 1 ? '' : 's'} will sync when you're back online.`
-    : S.status === 'error' ? `Sync problem: ${S.lastError}. Pull down or reopen the app to retry.`
     : S.status === 'syncing' ? 'Syncing…' : '';
+  // a problem shows on every screen, not just at the bottom of Jobs
+  const bar = $('syncBar'), why = S.lastError || '';
+  const plain = /column|schema cache/i.test(why) ? 'the database needs the newest Hours_update SQL run in Supabase' : why;
+  bar.hidden = S.demo || !(f || S.status === 'error');
+  if (!bar.hidden) bar.innerHTML = `<span>${f ? `${f} change${f === 1 ? '' : 's'} couldn't be saved online` : 'Sync problem'}${plain ? ': ' + esc(plain) : ''}</span><span class="sbb"><button id="sbRetry">Try again</button>${f ? '<button id="sbDrop">Discard</button>' : ''}</span>`;
+  if (!bar.hidden) {
+    $('sbRetry').onclick = () => (f ? S.retryFailed() : S.refresh());
+    if ($('sbDrop')) $('sbDrop').onclick = () => { if (confirm(`Discard ${f} change${f === 1 ? '' : 's'} that couldn't be saved? The app will show what's saved online.`)) S.dropFailed(); };
+  }
 }
 
 // ---------- status ----------
@@ -222,15 +232,16 @@ function openStatus(id) {
     sh => { moneyInput($('leftIn'));
       $('leftIn').addEventListener('blur', () => {
         const v = num($('leftIn').value), cur = S.data.jobs.find(x => x.id === id);
-        if (v == null || (cur.status === 'partial' && cur.owed_left === v)) return;
+        if (v == null) { if (cur.status === 'partial' && cur.owed_left != null) S.put('jobs', { ...cur, owed_left: null }); return; } // cleared the amount
+        if (cur.status === 'partial' && cur.owed_left === v) return;
         S.put('jobs', { ...cur, status: 'partial', owed_left: v });
         sh.querySelectorAll('[data-set]').forEach(b => b.classList.toggle('on', b.dataset.set === 'partial'));
       });
       sh.onclick = e => {
       const b = e.target.closest('[data-set]'); if (!b) return;
       const v = parseFloat(($('leftIn').value || '').replace(/[$,]/g, ''));
-      S.put('jobs', { ...j, status: b.dataset.set, owed_left: b.dataset.set === 'partial' && !isNaN(v) ? v : null });
-      closeSheet(); toast(`Marked ${ST[b.dataset.set].e} ${ST[b.dataset.set].l.toLowerCase()}`);
+      S.put('jobs', { ...S.data.jobs.find(x => x.id === id), status: b.dataset.set, owed_left: b.dataset.set === 'partial' && !isNaN(v) ? v : null });
+      $('leftIn').value = ''; closeSheet(); /* emptied first, so closing doesn't save the amount back as partly paid */ toast(`Marked ${ST[b.dataset.set].e} ${ST[b.dataset.set].l.toLowerCase()}`);
     }; });
 }
 
@@ -278,18 +289,19 @@ function renderJob() {
   if (run) {
     pickBtn($('clockOut'), () => askTime('Clock out at', nowISO(), t => clockOut(run, t), null, { ahead: END_AHEAD }));
     pickBtn($('breakBtn'), () => askTime(onBreak ? 'End break at' : 'Start break at', nowISO(), t => toggleBreak(run, t), null, onBreak ? { ahead: END_AHEAD } : null));
-    $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => {
-      if ((run.breaks || []).some(b => new Date(b.start) < new Date(t))) { toast('That’s after a break started'); return; }
-      if (future(t)) { toast('That’s in the future'); return; }
-      S.put('entries', { ...run, start_at: t }); toast('Clocked in at ' + fmtT(t)); });
+    $('adjustIn').onclick = () => askTime('Clocked in at', run.start_at, t => withFresh(run.id, run => {
+      if ((run.breaks || []).some(b => new Date(b.start) < new Date(t))) { toast('That’s after a break started'); return false; }
+      if (future(t)) { toast('That’s in the future'); return false; }
+      const clash = overlapAt(t, run.id); if (clash && clashOk !== clash.id + t) { clashOk = clash.id + t; toast(clashText(clash)); return false; }
+      clashOk = null; S.put('entries', { ...run, start_at: t }); toast('Clocked in at ' + fmtT(t)); return true; }));
     if ($('adjustBrk')) $('adjustBrk').onclick = () => {
       const bi = run.breaks.findIndex(b => !b.end);
-      askTime('Break started at', run.breaks[bi].start, t => {
-        if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return; }
-        if (future(t)) { toast('That’s in the future'); return; }
-        if (run.breaks.some((b, i) => i !== bi && b.end && new Date(b.end) > new Date(t))) { toast('That overlaps an earlier break'); return; }
+      askTime('Break started at', run.breaks[bi].start, t => withFresh(run.id, run => {
+        if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return false; }
+        if (future(t)) { toast('That’s in the future'); return false; }
+        if (run.breaks.some((b, i) => i !== bi && b.end && new Date(b.end) > new Date(t))) { toast('That overlaps an earlier break'); return false; }
         const br = run.breaks.map((b, i) => i === bi ? { ...b, start: t } : b);
-        S.put('entries', { ...run, breaks: br }); toast('Break started ' + fmtT(t)); });
+        S.put('entries', { ...run, breaks: br }); toast('Break started ' + fmtT(t)); return true; }));
     };
   }
   tick();
@@ -310,8 +322,10 @@ function factsHtml(j) {
 function entryMoney(e, j) {
   if (!j) return null;
   const ps = (M.parts || {})[e.id] || [];
-  const r = rateOf(e, j); if (r && j.billing !== 'none') return r * ps.reduce((s, p) => s + p[0] * p[1], 0);
-  return j.perHr ? j.perHr * I.entryHours(e) : null;
+  // flat fee: the entry's share of the fee (same as the export); hourly: its hours at its rate
+  if (j.billing === 'flat') return j.perHr ? j.perHr * I.entryHours(e) : null;
+  const r = rateOf(e, j); if (r && j.billing === 'hourly') return r * ps.reduce((s, p) => s + p[0] * p[1], 0);
+  return null;
 }
 function rateNotes(j) {
   const out = [];
@@ -338,7 +352,7 @@ function entryRowInner(e, withJob) {
   const nb = (e.breaks || []).length;
   return `<button class="entry ${e.end_at ? '' : 'running'}" data-e="${e.id}"><div>
     <div class="d">${j ? tag(j.client, 1) + esc(j.title) : fmtDay(e.start_at)}</div>
-    <div class="s">${fmtT(e.start_at)} – ${e.end_at ? fmtT(e.end_at) : 'now'}${nb ? `&nbsp;&nbsp;${nb} break${nb > 1 ? 's' : ''}` : ''}${otBadge(e)}</div>
+    <div class="s">${fmtT(e.start_at)} – ${e.end_at ? fmtT(e.end_at) + (dayKey(d(e.end_at)) !== dayKey(d(e.start_at)) ? ' <small class="nd">next day</small>' : '') : 'now'}${nb ? `&nbsp;&nbsp;${nb} break${nb > 1 ? 's' : ''}` : ''}${otBadge(e)}</div>
     ${e.comment ? `<div class="c">${esc(e.comment)}</div>` : ''}</div><div class="h">${hrs(I.entryHours(e))}${em != null ? `<small class="${jj.billing === 'hourly' ? 'earn' : ''}">${money(Math.round(em * 100) / 100)}</small>` : ''}</div></button>`;
 }
 
@@ -346,35 +360,53 @@ function entryRowInner(e, withJob) {
 const future = (t, ahead = 15) => new Date(t) - Date.now() > ahead * 6e4; // starts: up to 15 min ahead
 const END_AHEAD = 12 * 60; // ends and clock-outs: up to 12 hours ahead ("I'm stopping at 6")
 const aheadText = a => a >= 60 ? (a / 60) + ' hours' : a + ' min';
+// the entry as it is now (a sync or another device may have changed it while a wheel was open)
+function withFresh(id, fn) {
+  const r = S.data.entries.find(e => e.id === id);
+  if (!r || r.end_at) { toast('That entry changed on another device. Showing the latest.'); closeSheet(); render(); return false; }
+  return fn(r);
+}
+// another entry that overlaps time from t until now (or until its own end)
+function overlapAt(t, exceptId) {
+  const a = +new Date(t), z = Math.max(Date.now(), a);
+  return S.data.entries.find(x => x.id !== exceptId && x.end_at && +new Date(x.end_at) > a && +new Date(x.start_at) < z);
+}
+let clashOk = null;
+const clashText = x => { const j = S.data.jobs.find(y => y.id === x.job_id); return `That overlaps ${j ? j.title : 'an entry'}, ${fmtDay(x.start_at)} ${fmtT(x.start_at)}–${fmtT(x.end_at)}. Tap again to keep both.`; };
 function clockIn(jobId, t) {
-  if (M.running) { toast('Already clocked in'); return; }
-  if (future(t)) { toast('That’s in the future'); return; }
+  if (M.running) { toast('Already clocked in'); return false; }
+  if (future(t)) { toast('That’s in the future'); return false; }
+  const clash = overlapAt(t); if (clash && clashOk !== clash.id + t) { clashOk = clash.id + t; toast(clashText(clash)); return false; }
+  clashOk = null;
   S.put('entries', { id: S.uuid(), job_id: jobId, start_at: t, end_at: null, breaks: [], comment: null });
   closeSheet(); toast('Clocked in at ' + fmtT(t)); return true;
 }
-function clockOut(run, t) {
-  if (new Date(t) < new Date(run.start_at)) { toast('Clock-out has to be after clock-in'); return; }
-  if (future(t, END_AHEAD)) { toast('That’s more than 12 hours ahead'); return; }
+function clockOut(run0, t) { return withFresh(run0.id, run => {
+  if (new Date(t) < new Date(run.start_at)) { toast('Clock-out has to be after clock-in'); return false; }
+  if (future(t, END_AHEAD)) { toast('That’s more than 12 hours ahead'); return false; }
   const ob = (run.breaks || []).find(b => !b.end);
-  if (ob && new Date(t) < new Date(ob.start)) { toast('That’s before your break started at ' + fmtT(ob.start)); return; }
-  if ((run.breaks || []).some(b => b.end && new Date(b.end) > new Date(t))) { toast('That’s before a break ended'); return; }
+  if (ob && new Date(t) < new Date(ob.start)) { toast('That’s before your break started at ' + fmtT(ob.start)); return false; }
+  if ((run.breaks || []).some(b => b.end && new Date(b.end) > new Date(t))) { toast('That’s before a break ended'); return false; }
   const breaks = (run.breaks || []).map(b => b.end ? b : { ...b, end: t });
   const h = I.entryHours({ ...run, end_at: t, breaks });
   closeSheet();
-  if (h <= 0) { // clocked in and straight back out: don't keep an empty entry
-    S.remove('entries', run.id); toast('Nothing tracked, so the entry was removed', () => { S.put('entries', run); toast('Clocked in again'); }); return;
+  if (h <= 0 && !run.comment && run.rate == null && run.ot_rate == null) { // clocked in and straight back out: don't keep an empty entry
+    S.remove('entries', run.id); toast('Nothing tracked, so the entry was removed', () => { S.put('entries', run); toast('Clocked in again'); }); return true;
   }
   S.put('entries', { ...run, end_at: t, breaks });
-  toast(`Clocked out at ${fmtT(t)} · ${hrs(h)}`);
-}
-function toggleBreak(run, t) {
+  toast(`Clocked out at ${fmtT(t)} · ${hrs(h)}`); return true;
+}); }
+function toggleBreak(run0, t) { return withFresh(run0.id, run => {
   const br = [...(run.breaks || [])]; const open = br.findIndex(b => !b.end);
-  if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return; }
-  if (future(t, open >= 0 ? END_AHEAD : 15)) { toast(open >= 0 ? 'That’s more than 12 hours ahead' : 'That’s in the future'); return; }
-  if (open >= 0) { if (new Date(t) < new Date(br[open].start)) { toast('That’s before the break started'); return; } br[open] = { ...br[open], end: t }; }
-  else br.push({ start: t, end: null });
-  S.put('entries', { ...run, breaks: br }); toast(open >= 0 ? 'Break ended ' + fmtT(t) : 'On break from ' + fmtT(t));
-}
+  if (new Date(t) < new Date(run.start_at)) { toast('That’s before you clocked in'); return false; }
+  if (future(t, open >= 0 ? END_AHEAD : 15)) { toast(open >= 0 ? 'That’s more than 12 hours ahead' : 'That’s in the future'); return false; }
+  if (open >= 0) { if (new Date(t) < new Date(br[open].start)) { toast('That’s before the break started'); return false; } br[open] = { ...br[open], end: t }; }
+  else {
+    if (br.some(b => b.end && new Date(b.end) > new Date(t))) { toast('That overlaps an earlier break'); return false; }
+    br.push({ start: t, end: null });
+  }
+  S.put('entries', { ...run, breaks: br }); toast(open >= 0 ? 'Break ended ' + fmtT(t) : 'On break from ' + fmtT(t)); return true;
+}); }
 function otBadge(e) {
   const ps = (M.parts || {})[e.id] || []; const top = Math.max(1, ...ps.map(p => p[1]));
   if (top <= 1) return '';
@@ -392,7 +424,7 @@ function agoText(x) {
 function askTime(title, initial, done, back, opt) {
   const ahead = (opt && opt.ahead) || 15;
   const st = roundOn() ? 15 : 5, IH = 44;
-  let cur = new Date(Math.round(new Date(initial).getTime() / (st * 6e4)) * st * 6e4);
+  let cur = new Date(initial); // shown and saved as it is (e.g. an old 10:07) until the wheel is moved
   const startOf = x => { const y = new Date(x); y.setHours(0, 0, 0, 0); return y; };
   const days = []; for (let i = -6; i <= 1; i++) { const y = startOf(new Date()); y.setDate(y.getDate() + i); days.push(y); } // oldest left, Tomorrow far right
   if (!days.some(x => +x === +startOf(cur))) days.unshift(startOf(cur));
@@ -412,11 +444,11 @@ function askTime(title, initial, done, back, opt) {
         $('tGoL').textContent = far ? 'Too far ahead' : title + ' ' + fmtT(cur.toISOString()); $('tAgo').textContent = far ? `Pick a time up to ${aheadText(ahead)} from now` : agoText(cur);
         const pm = cur.getHours() >= 12; $('tAmPm').querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.ap === '1') === pm));
         const k = +startOf(cur); sh.querySelectorAll('[data-day]').forEach(b => b.classList.toggle('on', +b.dataset.day === k));
-        const mins = cur.getHours() * 60 + cur.getMinutes(); wh.querySelectorAll('.wi').forEach(w => w.classList.toggle('on', +w.dataset.m === mins));
+        const mins = Math.round((cur.getHours() * 60 + cur.getMinutes()) / st) * st; wh.querySelectorAll('.wi').forEach(w => w.classList.toggle('on', +w.dataset.m === mins));
       };
       const toSlot = (smooth) => { const mins = cur.getHours() * 60 + cur.getMinutes(); lock = true; wh.scrollTo({ top: Math.round(mins / st) * IH, behavior: smooth ? 'smooth' : 'auto' }); setTimeout(() => lock = false, smooth ? 400 : 50); };
       wh.onscroll = () => {
-        if (lock) return;
+        if (lock || !$('tWhen')) return; // the card already closed while the wheel was still coasting
         const i = Math.max(0, Math.min(slots.length - 1, Math.round(wh.scrollTop / IH)));
         const x = startOf(cur); x.setMinutes(slots[i]); if (+x !== +cur) { cur = x; show(); }
       };
@@ -427,7 +459,7 @@ function askTime(title, initial, done, back, opt) {
         const x = new Date(cur); x.setHours(cur.getHours() + (pm ? -12 : 12)); cur = x; show(); toSlot(true); };
       $('tCancel').onclick = () => back ? back() : closeSheet();
       if (back) sheetBack = back;
-      $('tOk').onclick = $('tGo').onclick = () => { if (future(cur, ahead)) return; const v = cur.toISOString(); if (back) done(v); else { closeSheet(); done(v); } };
+      $('tOk').onclick = $('tGo').onclick = () => { if (future(cur, ahead)) return; const v = cur.toISOString(); if (back) done(v); else if (done(v) !== false && $('sheet').querySelector('#tWheel')) closeSheet(); };
       show(); requestAnimationFrame(() => { toSlot(false); const dd = $('tDays'), on = dd.querySelector('.chip.on'); if (on) dd.scrollLeft = on.offsetLeft - dd.clientWidth / 2 + on.offsetWidth / 2; });
     });
 }
@@ -449,7 +481,7 @@ function tick() {
   const t = clockStr(I.entryHours(run));
   if ($('lClock')) $('lClock').textContent = t;
   if ($('tBig')) {
-    const ob = (run.breaks || []).find(b => !b.end), j = M.jobs.find(x => x.id === run.job_id);
+    const ob = (run.breaks || []).find(b => !b.end || new Date(b.end) > Date.now()), j = M.jobs.find(x => x.id === run.job_id);
     const wait = new Date(run.start_at) - Date.now();
     $('tBig').textContent = t;
     if (wait > 0) { $('tSub').textContent = `Counting from ${fmtT(run.start_at)} · in ${Math.ceil(wait / 6e4)} min`; return; }
@@ -500,6 +532,8 @@ function editJob(id) {
       $('jCancel').onclick = closeSheet;
       $('jSave').onclick = () => {
         const title = $('jTitle').value.trim(); if (!title) { $('jTitle').focus(); toast('Type the job name'); return; }
+        const otChk = { a1: num($('jA1').value), a2: num($('jA2').value) };
+        if (otOn && otChk.a1 != null && otChk.a2 != null && otChk.a2 <= otChk.a1) { toast('The second overtime step has to start later than the first'); return; }
         let client_id = $('jClient').value;
         if (client_id === '__new') {
           const code = $('jNewCode').value.trim().replace(/\s+/g, ''); if (!code) { $('jNewCode').focus(); toast('Add the client initials'); return; }
@@ -511,8 +545,11 @@ function editJob(id) {
         const overtime = { auto: otOn, after1: num($('jA1').value), rate1: num($('jR1').value), after2: num($('jA2').value), rate2: num($('jR2').value) };
         if (otOn && overtime.after1 != null && overtime.after2 != null && overtime.after2 <= overtime.after1) { toast('The second overtime step has to start later than the first'); return; }
         const out = { ...j, title, client_id, billing, fee: billing === 'flat' ? fee : null, rate: billing === 'none' ? null : rate, overtime: otOn || j.overtime ? overtime : null };
-        if (!isNew && j.rate && out.rate !== +j.rate) // a new rate is for work from now on: past entries keep the old one
-          S.data.entries.filter(e => e.job_id === j.id && e.end_at && e.rate == null).forEach(e => S.put('entries', { ...e, rate: +j.rate }));
+        // hourly job, new rate: ask whether past work changes too (a typo fix) or keeps the old rate (a raise)
+        const past = S.data.entries.filter(e => e.job_id === j.id && e.end_at && e.rate == null);
+        if (!isNew && j.billing === 'hourly' && out.billing === 'hourly' && j.rate && out.rate && out.rate !== +j.rate && past.length &&
+            !confirm(`Use ${money(out.rate)}/h for the ${past.length} past entr${past.length === 1 ? 'y' : 'ies'} on this job too?\n\nOK: yes, all of them (fixing a mistake)\nCancel: no, keep ${money(+j.rate)}/h for past work (a raise)`))
+          past.forEach(e => S.put('entries', { ...e, rate: +j.rate }));
         S.put('jobs', out); closeSheet(); toast(isNew ? 'Job added' : 'Saved');
         if (isNew) openJob(out.id);
       };
@@ -533,7 +570,7 @@ function editEntry(id, jobId) {
   const e = { ...base, breaks: (base.breaks || []).map(b => ({ ...b })) };
   const jobs = [...M.jobs].sort((a, b) => b.last.localeCompare(a.last));
   const OTS = [[null, 'None'], [1.5, '1.5x'], [2, '2x']];
-  const custom = e.ot_rate != null && !OTS.some(o => o[0] === +e.ot_rate);
+  const isCustom = () => e.ot_rate != null && !OTS.some(o => o[0] === +e.ot_rate);
   const sameDay = (x, y) => dayKey(d(x)) === dayKey(d(y));
   // a time, with its day only when it isn't the entry's day
   const tt = v => (sameDay(v, e.start_at) ? '' : d(v).toLocaleDateString('en-US', { weekday: 'short' }) + ' ') + fmtT(v);
@@ -541,7 +578,7 @@ function editEntry(id, jobId) {
   const mins = m => m >= 60 ? hrs(m / 60) : Math.round(m) + ' min';
   const brkMin = b => Math.max(0, ((b.end ? new Date(b.end) : new Date()) - new Date(b.start)) / 6e4);
   const dayTitle = () => { const x = d(e.start_at); return x.toLocaleDateString('en-US', x.getFullYear() === new Date().getFullYear() ? { weekday: 'long', month: 'short', day: 'numeric' } : { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
-  let overlapOk = null, stash = null;
+  let overlapOk = null, stash = null, rateTyped = false;
   const read = () => { // keep what was typed on the main view before moving to another step
     if (!$('eJob')) return;
     e.job_id = $('eJob').value; e.comment = $('eCom').value.trim() || null; e.rate = num($('eRate').value);
@@ -558,8 +595,10 @@ function editEntry(id, jobId) {
     }, backTo, isEnd ? { ahead: END_AHEAD } : null);
   };
   const quarter = () => roundOn() ? 15 : 5;
-  const addBreak = () => { // a break in the middle of the entry, on quarter hours: 30 min, shorter if the entry is short
-    const a = +new Date(e.start_at), z = e.end_at ? +new Date(e.end_at) : Math.max(a, Date.now()), F = quarter() * 6e4;
+  const addBreak = () => { // in the largest free gap of the entry, on quarter hours: 30 min, shorter if the gap is short
+    const A = +new Date(e.start_at), Z = e.end_at ? +new Date(e.end_at) : Math.max(A, Date.now()), F = quarter() * 6e4;
+    const cuts = [A, ...[...e.breaks].sort((x, y) => x.start.localeCompare(y.start)).flatMap(b => [+new Date(b.start), b.end ? +new Date(b.end) : Z]), Z];
+    let a = A, z = Z, best = -1; for (let k = 0; k < cuts.length; k += 2) if (cuts[k + 1] - cuts[k] > best) { best = cuts[k + 1] - cuts[k]; a = cuts[k]; z = cuts[k + 1]; }
     const len = Math.max(F, Math.min(30 * 6e4, Math.floor((z - a) / 3 / F) * F)), st = Math.max(a, Math.round((a + (z - a - len) / 2) / F) * F);
     e.breaks.push({ start: new Date(st).toISOString(), end: new Date(Math.min(z, st + len)).toISOString() });
     return e.breaks.length - 1;
@@ -582,7 +621,7 @@ function editEntry(id, jobId) {
     $('bLen').onclick = ev => { const x = ev.target.closest('[data-m]'); if (!x) return; e.breaks[i].end = new Date(+new Date(e.breaks[i].start) + x.dataset.m * 6e4).toISOString(); drawBreak(i); };
     $('bDel').onclick = () => { e.breaks.splice(i, 1); draw(); };
     $('bBack').onclick = $('bDone').onclick = done;
-    function done() { if (!brkOk(e.breaks[i])) { toast(e.breaks[i].end && new Date(e.breaks[i].end) < new Date(e.breaks[i].start) ? 'The break ends before it starts' : 'The break has to be inside the entry'); return; } draw(); }
+    function done() { if (!brkOk(e.breaks[i])) { sheetBack = done; toast(e.breaks[i].end && new Date(e.breaks[i].end) < new Date(e.breaks[i].start) ? 'The break ends before it starts' : 'The break has to be inside the entry'); return; } draw(); }
   });
 
   // ---- the editor ----
@@ -602,8 +641,8 @@ function editEntry(id, jobId) {
     <div class="card"><div class="line"><span>This entry</span><input id="eRate" inputmode="decimal" autocomplete="off" placeholder="${(() => { const jj = S.data.jobs.find(x => x.id === e.job_id); return jj && jj.rate ? money(jj.rate) + ' (job rate)' : '$0'; })()}" value="${e.rate != null ? money(e.rate) : ''}"></div></div>
     <p class="note" style="margin:-6px 8px 14px;text-align:left">Leave blank to use the job's rate.</p>
     <div class="label">Overtime rate</div>
-    <div class="card"><div class="line"><span>Whole entry at</span><div class="seg" id="eOt">${OTS.map(([v, l]) => `<button data-o="${v ?? ''}" class="${(e.ot_rate ?? null) === v || (v == null && e.ot_rate == null) ? 'on' : ''}">${l}</button>`).join('')}<button data-o="c" class="${custom ? 'on' : ''}">Other</button></div></div>
-      <div class="line" id="eOtC" ${custom ? '' : 'hidden'}><span>Custom rate</span><input id="eOtV" inputmode="decimal" placeholder="e.g. 1.25" value="${custom ? e.ot_rate : ''}"></div></div>
+    <div class="card"><div class="line"><span>Whole entry at</span><div class="seg" id="eOt">${OTS.map(([v, l]) => `<button data-o="${v ?? ''}" class="${(e.ot_rate ?? null) === v || (v == null && e.ot_rate == null) ? 'on' : ''}">${l}</button>`).join('')}<button data-o="c" class="${isCustom() ? 'on' : ''}">Other</button></div></div>
+      <div class="line" id="eOtC" ${isCustom() ? '' : 'hidden'}><span>Custom rate</span><input id="eOtV" inputmode="decimal" placeholder="e.g. 1.25" value="${isCustom() ? e.ot_rate : ''}"></div></div>
     <p class="note" style="margin:-6px 8px 14px;text-align:left">For a rush or weekend. Daily overtime from the job is added on its own.</p>
     <div class="label">Note</div>
     <div class="card"><div class="line"><textarea id="eCom" rows="2" placeholder="Optional. Included in exports when Notes is on.">${esc(e.comment || '')}</textarea></div></div>
@@ -614,7 +653,10 @@ function editEntry(id, jobId) {
       $('eMath').textContent = bm ? `${hrs(span)} clocked − ${mins(bm)} break${e.breaks.length > 1 ? 's' : ''}` : '';
       $('eMath').hidden = !bm;
     };
-    sh.oninput = upd; upd(); grow($('eCom'));
+    sh.oninput = ev => { if (ev.target.id === 'eRate') rateTyped = true; upd(); }; upd(); grow($('eCom'));
+    $('eJob').onchange = () => { const jj = S.data.jobs.find(x => x.id === $('eJob').value);
+      if (!rateTyped) { $('eRate').value = ''; e.rate = null; }
+      $('eRate').placeholder = jj && jj.rate ? money(jj.rate) + ' (job rate)' : '$0'; upd(); };
     $('eOt').onclick = ev => { const b = ev.target.closest('[data-o]'); if (!b) return; $('eOt').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); $('eOtC').hidden = b.dataset.o !== 'c'; if (b.dataset.o === 'c') $('eOtV').focus(); upd(); };
     sh.querySelectorAll('.pill[data-t]').forEach(b => b.onclick = () => { read(); pickTime(b.dataset.t, b.dataset.l, draw); });
     sh.querySelectorAll('[data-b]').forEach(b => b.onclick = () => { read(); drawBreak(+b.dataset.b); });
@@ -622,6 +664,7 @@ function editEntry(id, jobId) {
     $('eCancel').onclick = closeSheet;
     $('eSave').onclick = () => {
       read();
+      if (!isNew && !S.data.entries.some(x => x.id === e.id)) { toast('That entry was deleted on another device'); closeSheet(); return; }
       if (e.end_at && new Date(e.end_at) <= new Date(e.start_at)) { toast('End has to be after start'); return; }
       if (e.breaks.some(b => b.end && new Date(b.end) < new Date(b.start))) { toast('A break ends before it starts'); return; }
       if (e.breaks.some(b => !brkOk(b))) { toast('Breaks have to be between start and end'); return; }
@@ -644,7 +687,7 @@ let entryLimit = 200;
 function renderEntries() {
   const all = [...S.data.entries].sort((a, b) => b.start_at.localeCompare(a.start_at));
   const byDay = new Map();
-  for (const e of all.slice(0, entryLimit)) { const k = d(e.start_at).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(e); }
+  for (const e of all.slice(0, entryLimit)) { const x = d(e.start_at); const k = x.toLocaleDateString('en-US', x.getFullYear() === new Date().getFullYear() ? { weekday: 'short', month: 'short', day: 'numeric' } : { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(e); }
   $('entryList').innerHTML = all.length ? [...byDay.entries()].map(([k, es]) => `<div class="month">${k}<span>${hrs(es.reduce((s, e) => s + I.entryHours(e), 0))}</span></div><div class="list">${es.map(e => entryRow(e, true)).join('')}</div>`).join('')
     + (all.length > entryLimit ? `<button class="ghost" id="more">Show more (${all.length - entryLimit} older)</button>` : '')
     : '<div class="empty"><b>No entries yet</b>Clock in on a job and your time shows up here.</div>';
@@ -673,15 +716,15 @@ function initExport() {
 }
 function renderPick() {
   if ($('xJobPick').hidden) return;
-  const q = $('xFind').value.trim().toLowerCase();
-  const sorted = [...M.jobs].filter(j => !q || `${j.client.code} ${j.client.name || ''} ${j.title}`.toLowerCase().includes(q)).sort((a, b) => (xJobs.has(b.id) - xJobs.has(a.id)) || b.last.localeCompare(a.last));
+  const q = fold($('xFind').value.trim());
+  const sorted = [...M.jobs].filter(j => !q || fold(`${j.client.code} ${j.client.name || ''} ${j.title}`).includes(q)).sort((a, b) => (xJobs.has(b.id) - xJobs.has(a.id)) || b.last.localeCompare(a.last));
   $('xPickList').innerHTML = (sorted.length ? '' : '<div class="line"><span class="v">No jobs match</span></div>') + sorted.map(j => `<button class="line" data-x="${j.id}"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${tag(j.client, 1)}${esc(j.title)}</span><span class="check">${xJobs.has(j.id) ? '✓' : ''}</span></button>`).join('');
 }
 function rangeTest() {
   const now = new Date();
   if (xRange === 'month') return t => t.getFullYear() === now.getFullYear() && t.getMonth() === now.getMonth();
   if (xRange === 'last') { const l = new Date(now.getFullYear(), now.getMonth() - 1, 1); return t => t.getFullYear() === l.getFullYear() && t.getMonth() === l.getMonth(); }
-  if (xRange === '30') return t => now - t <= 30 * 864e5;
+  if (xRange === '30') { const from = new Date(now); from.setDate(from.getDate() - 30); const f = dayKey(from); return t => dayKey(t) >= f; } // whole days
   if (xRange === 'custom') { const f = $('xFrom').value, u = $('xUntil').value; return t => (!f || dayKey(t) >= f) && (!u || dayKey(t) <= u); }
   return () => true;
 }
@@ -689,6 +732,15 @@ function exportData() {
   const test = rangeTest(); const rows = [];
   for (const id of xJobs) { const j = M.jobs.find(x => x.id === id); if (!j) continue; for (const e of j.entries) if (e.end_at && test(d(e.start_at))) rows.push([e, j]); }
   rows.sort((a, b) => a[0].start_at.localeCompare(b[0].start_at));
+  // money per entry, rounded to cents; a flat fee's shares add up to the fee exactly when the whole job is exported
+  const earnOf = {};
+  for (const j of new Set(rows.map(r => r[1]))) {
+    const mine = rows.filter(r => r[1] === j).map(r => r[0]);
+    for (const e of mine) { const m = entryMoney(e, j); earnOf[e.id] = m == null ? null : Math.round(m * 100) / 100; }
+    if (j.billing === 'flat' && j.fee != null && mine.length && mine.length === j.entries.filter(e => e.end_at).length && earnOf[mine[0].id] != null) {
+      const rest = mine.slice(0, -1).reduce((s, e) => s + earnOf[e.id], 0); earnOf[mine[mine.length - 1].id] = Math.round((j.fee - rest) * 100) / 100;
+    }
+  }
   const byDay = new Map();
   for (const x of rows) { const k = d(x[0].start_at).toLocaleDateString('en-US', { weekday: 'short', month: 'numeric', day: 'numeric', year: '2-digit' }); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(x); }
   let text = '', total = 0;
@@ -700,7 +752,7 @@ function exportData() {
       const brH = (e.breaks || []).reduce((s, b) => s + (d(b.end) - d(b.start)) / 36e5, 0);
       const ps = M.parts[e.id] || []; const eot = {}; for (const [ph, m] of ps) if (m > 1) eot[m] = (eot[m] || 0) + ph;
       const otS = xs.overtime && j.billing === 'hourly' && Object.keys(eot).length ? otText(eot) : '';
-      const earn = !xs.earnings ? null : j.billing === 'hourly' && rateOf(e, j) ? Math.round(rateOf(e, j) * ps.reduce((s, p) => s + p[0] * p[1], 0) * 100) / 100 : j.perHr ? Math.round(h * j.perHr * 100) / 100 : null;
+      const earn = !xs.earnings ? null : earnOf[e.id];
       text += j.title + (xs.times ? `, ${fmtT(e.start_at)} to ${fmtT(e.end_at)}` : '') + ` (${hrs(h)}${otS ? ', ' + otS : ''})` + (earn != null ? `, ${money(earn)}` : '') + '\n';
       if (xs.breaks) for (const b of e.breaks || []) text += `${hrs((d(b.end) - d(b.start)) / 36e5)} break, ${fmtT(b.start)} to ${fmtT(b.end)}\n`;
       if (xs.comments && e.comment) text += e.comment + '\n';
@@ -711,7 +763,7 @@ function exportData() {
   if (text) text += `Grand total: ${hrs(total)}`;
   csv.push([], ['', 'Grand total', '', '', '', Math.round(total * 100) / 100]);
   const csvText = csv.map(r => r.map(v => /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v).join(',')).join('\n');
-  return { text, csvText, days: byDay.size, total };
+  return { text, csvText: '\uFEFF' + csvText, days: byDay.size, total }; // the marker makes Excel read curly quotes and emoji right
 }
 function renderExport() {
   $('xRange').querySelectorAll('[data-r]').forEach(b => b.classList.toggle('on', b.dataset.r === xRange));
@@ -760,6 +812,7 @@ function openSettings() {
       const f = ev.target.files[0]; if (!f) return;
       const msg = $('impMsg'); msg.textContent = 'Reading…';
       try {
+        await S.refresh(); // start from what's already online, so a retried import never doubles anything
         const built = I.build(await f.text(), () => S.uuid(), { clients: S.data.clients });
         if (!built.jobs.length) { msg.textContent = 'That file has no jobs in it. Use CSVExport, not TotalsCSVExport.'; return; }
         const n = await S.importRows(built, p => msg.textContent = 'Importing ' + p);
@@ -767,7 +820,7 @@ function openSettings() {
         toast('Import done');
       } catch (e) { msg.textContent = 'Import stopped: ' + (e.message || e) + '. Nothing is lost; try again.'; }
     };
-    $('signOut').onclick = () => { if (confirm('Sign out? Your data stays saved online.')) S.signOut(); };
+    $('signOut').onclick = () => { if (confirm('Sign out? Everything already synced stays saved online.')) S.signOut(); };
   });
 }
 $('settingsBtn').onclick = openSettings;
@@ -793,7 +846,7 @@ function show(s, how) {
   el.scrollTop = s === 'job' ? 0 : (scrollMem[s] || 0);
   if (!how || !oldEl || calm()) return;
   const ease = 'cubic-bezier(.22,.9,.3,1)', top = how.back ? oldEl : el, under = how.back ? el : oldEl;
-  top.classList.add('anim'); under.classList.add('under'); under.scrollTop = scrollMem[under.id.slice(2)] || under.scrollTop;
+  top.classList.add('anim'); under.classList.add('under'); if (how.back) under.classList.add('live'); under.scrollTop = scrollMem[under.id.slice(2)] || under.scrollTop;
   if (how.from) {
     const r = how.from.getBoundingClientRect(), b = el.getBoundingClientRect();
     anims.push(el.animate([{ clipPath: `inset(${r.top - b.top}px ${b.right - r.right}px ${b.bottom - r.bottom}px ${r.left - b.left}px round 14px)`, opacity: .5 },
@@ -806,14 +859,14 @@ function show(s, how) {
   anims[0].onfinish = endAnims; animT = setTimeout(endAnims, 450);
 }
 function render() {
-  if (fingerDown && Date.now() - downAt < 8000 && (screen === 'job' || screen === 'jobs')) { renderLater = true; return; }
+  if (fingerDown && Date.now() - downAt < 8000 && (screen === 'job' || screen === 'jobs' || screen === 'entries')) { renderLater = true; return; }
   M = model();
-  if (screen === 'job' && document.activeElement && document.activeElement.id === 'jNotes') { renderLive(); return; }
+  if (screen === 'job' && document.activeElement && document.activeElement.id === 'jNotes') { renderLive(); renderSync(); return; }
   if (screen === 'jobs') renderJobs();
   if (screen === 'job') renderJob();
   if (screen === 'entries') renderEntries();
   if (screen === 'export') renderExport();
-  renderLive();
+  renderLive(); renderSync(); // the problem banner shows on every screen
 }
 $('tabs').onclick = e => {
   const b = e.target.closest('[data-s]'); if (!b) return; const s = b.dataset.s;
@@ -875,13 +928,15 @@ function swClose(except) { if (swOpen && swOpen !== except) { swOpen.style.trans
     row.parentNode.classList.toggle('sl', dx > 0); row.parentNode.classList.toggle('sr', dx < 0);
     row.style.transform = `translateX(${dx}px)`;
   }, { passive: false });
-  document.addEventListener('touchend', () => {
+  const swEnd = () => {
     if (!row) return; const r = row; row = null; r.style.transition = '';
     if (dir !== 1) return;
     r.dataset.swiped = '1'; setTimeout(() => delete r.dataset.swiped, 350);
     if (Math.abs(dx) > 60) { r.style.transform = `translateX(${dx > 0 ? 150 : -150}px)`; swOpen = r; }
     else { r.style.transform = ''; r.parentNode.classList.remove('sl', 'sr'); if (swOpen === r) swOpen = null; }
-  });
+  };
+  document.addEventListener('touchend', swEnd);
+  document.addEventListener('touchcancel', () => { if (row) { dx = 0; dir = 1; swEnd(); } });
   document.addEventListener('click', ev => {
     const r = ev.target.closest('.swipe > .entry');
     if (r && (r.dataset.swiped || swOpen === r)) { ev.stopPropagation(); ev.preventDefault(); if (!r.dataset.swiped) swClose(); return; }
@@ -908,10 +963,10 @@ function peekNow(id) { clearTimeout(peekT); jobPeek(id); }
     t = setTimeout(() => { t = null; holdFired = true; r.classList.add('ready'); getSelection && getSelection().removeAllRanges(); }, 450);
     setTimeout(() => t && r.classList.add('pressing'), 120); pr = r;
   }, { passive: true });
-  list.addEventListener('touchmove', ev => { if (t && (Math.abs(ev.touches[0].clientX - x0) > 8 || Math.abs(ev.touches[0].clientY - y0) > 8)) { clearTimeout(t); t = null; unpress(); } }, { passive: true });
+  list.addEventListener('touchmove', ev => { if ((t || holdFired) && (Math.abs(ev.touches[0].clientX - x0) > 8 || Math.abs(ev.touches[0].clientY - y0) > 8)) { clearTimeout(t); t = null; holdFired = false; unpress(); } }, { passive: true }); // dragging after the hold means scroll, not the card
   // the card opens as the finger lifts; the tap that follows flips the hidden switch (the buzz). Held very long, iOS sends no tap: open it anyway.
   list.addEventListener('touchend', () => { const id = pr && pr.dataset.j; unpress(); if (t) { clearTimeout(t); t = null; } if (holdFired && id) peekT = setTimeout(() => { if (holdFired) { holdFired = false; jobPeek(id); } }, 120); });
-  list.addEventListener('touchcancel', () => { unpress(); if (t) { clearTimeout(t); t = null; } });
+  list.addEventListener('touchcancel', () => { unpress(); holdFired = false; if (t) { clearTimeout(t); t = null; } });
   list.addEventListener('contextmenu', ev => { const r = ev.target.closest('[data-j]'); if (r) { ev.preventDefault(); jobPeek(r.dataset.j); } });
 })();
 // ---------- swipe from the left edge to go back ----------
@@ -1004,8 +1059,8 @@ function jobPeek(id) {
   </div>`, sh => {
     sh.classList.add('pop');
     $('pOpen').onclick = () => { closeSheet(); openJob(j.id); };
-    if ($('pIn')) pickBtn($('pIn'), () => askTime('Clock in at', nowISO(), t => { if (clockIn(j.id, t)) openJob(j.id); }));
-    if ($('pOut')) pickBtn($('pOut'), () => askTime('Clock out at', nowISO(), t => clockOut(M.running, t), null, { ahead: END_AHEAD }));
+    if ($('pIn')) pickBtn($('pIn'), () => askTime('Clock in at', nowISO(), t => { const ok = clockIn(j.id, t); if (ok) openJob(j.id); return ok; }));
+    if ($('pOut')) pickBtn($('pOut'), () => { const r = M.running; if (r) askTime('Clock out at', nowISO(), t => clockOut(r, t), null, { ahead: END_AHEAD }); });
     sh.querySelectorAll('[data-e]').forEach(b => b.onclick = () => { closeSheet(); openJob(j.id); });
   });
 }
@@ -1031,6 +1086,6 @@ document.addEventListener('touchmove', e => { if (!e.target.closest || !e.target
   const v = (mine.match(/v=(\d+)/) || [])[1];
   const check = () => { if (!v || location.protocol !== 'https:') return;
     fetch('index.html', { cache: 'no-store' }).then(r => r.text()).then(t => { const n = (t.match(/app\.js\?v=(\d+)/) || [])[1];
-      if (n && n !== v && sessionStorage.getItem('reloadedFor') !== n) { sessionStorage.setItem('reloadedFor', n); location.reload(); } }).catch(() => {}); };
+      if (n && n !== v && sessionStorage.getItem('reloadedFor') !== n && !$('sheet').classList.contains('on')) { sessionStorage.setItem('reloadedFor', n); location.reload(); } }).catch(() => {}); }; // never while a card is open (typing would be lost)
   check(); document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
 })();
