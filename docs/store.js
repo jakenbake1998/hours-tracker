@@ -36,7 +36,7 @@
       try { const { data } = await sb.auth.getSession(); if (data.session) return data.session; } catch {}
       // no signal and the login needs refreshing: open with the saved copy instead of the sign-in screen
       const saved = Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k));
-      return saved && this.data.jobs.length && !navigator.onLine ? { offline: true } : null;
+      return saved && this.data.jobs.length ? { offline: true } : null; // weak signal too: open the saved copy; a login that really ended is caught on the first sync
     },
     async signIn(email, password) {
       const { data, error } = await sb.auth.signInWithPassword({ email, password }); if (error) throw error;
@@ -51,11 +51,17 @@
     lost() { if (demo || this.signedOut || this.signingOut) return; this.signedOut = true; this.status = 'idle'; this.lastError = null; this.emit(); this.lostFns.forEach(fn => fn()); },
     lostFns: new Set(),
     onSignedOut(fn) { this.lostFns.add(fn); },
-    async checkLogin() { // after a login-type error: is the login really gone, or did it just need refreshing?
+    async checkLogin(why) { // after a login-type error: is the login really gone, or did it just need refreshing?
       if (demo || !navigator.onLine) return;
+      // a weak signal or a busy login server is not a dead login
+      const passing = er => er && (er.name === 'AuthRetryableFetchError' || er.status === 429 || er.status >= 500 || /fetch|network|Load failed|timeout/i.test(er.message || ''));
       try {
-        const { data } = await sb.auth.getSession(); if (!data.session) return this.lost();
-        const { error } = await sb.auth.refreshSession(); if (error && navigator.onLine && !/fetch|network|Load failed/i.test(error.message || '')) this.lost();
+        const g = await sb.auth.getSession(); if (passing(g.error)) return;
+        if (!g.data.session) return this.lost();
+        const { error } = await sb.auth.refreshSession(); if (passing(error)) return;
+        if (error) return this.lost();
+        // the login is fine, so the database really refused: say so instead of retrying quietly forever
+        this.status = 'error'; this.lastError = why?.message || String(why || 'The database refused a change'); this.emit();
       } catch {}
     },
     async signUp(email, password) {
@@ -115,7 +121,7 @@
     },
     remove(table, id) {
       this.data[table] = this.data[table].filter(r => r.id !== id);
-      if (table === 'jobs') this.data.entries = this.data.entries.filter(e => e.job_id !== id);
+      if (table === 'jobs') { this.data.entries = this.data.entries.filter(e => e.job_id !== id); this.failed = this.failed.filter(f => !(f.table === 'entries' && f.row && f.row.job_id === id)); }
       this.queue({ op: 'del', table, id });
     },
     queue(op) {
@@ -136,7 +142,8 @@
           if (error) {
             if (!refused(error)) throw error; // no signal or login refresh: try again later, in order
             // the database said no (e.g. the job was deleted on another device): set it aside so later changes still save
-            this.failed.push({ ...op, why: error.message || String(error), at: new Date().toISOString() });
+            const oid = op.row ? op.row.id : op.id; // a newer change to the same row is still waiting: that one wins, drop this one
+            if (!this.outbox.slice(1).some(o => o.table === op.table && (o.row ? o.row.id : o.id) === oid)) this.failed.push({ ...op, why: error.message || String(error), at: new Date().toISOString() });
           }
           this.outbox.shift(); this.persist();
         }
@@ -147,7 +154,7 @@
     retryFailed() { this.outbox.push(...this.failed.map(({ why, at, ...op }) => op)); this.failed = []; this.persist(); this.emit(); return this.flush().then(() => this.refresh()); },
     dropFailed() { this.failed = []; this.status = 'idle'; this.lastError = null; this.persist(); this.emit(); return this.refresh(); },
     fail(e) {
-      if (/JWT|PGRST301|401|42501|permission denied|refresh.token|not authenticated/i.test((e?.code || '') + ' ' + (e?.message || ''))) { this.status = 'idle'; this.emit(); this.checkLogin(); return; }
+      if (/JWT|PGRST301|401|42501|permission denied|refresh.token|not authenticated/i.test((e?.code || '') + ' ' + (e?.message || ''))) { this.status = 'idle'; this.emit(); this.checkLogin(e); return; }
       const offline = !navigator.onLine || /fetch|network|Load failed/i.test(e?.message || '');
       this.status = offline ? 'offline' : 'error';
       this.lastError = offline ? null : /column|schema cache/i.test(e?.message || '') ? 'The database needs an update: run the newest Hours_update SQL file in Supabase, then reopen the app.' : (e?.message || String(e));

@@ -128,11 +128,11 @@ function dismissSheet() { if (sheetBack) { const b = sheetBack; sheetBack = null
 function openSheet(html, bind) {
   sheetBack = null;
   const sh = $('sheet'); if (!sh.classList.contains('on')) { sh.classList.remove('pop'); sheetAt = Date.now(); } sh.style.transform = ''; sh.onclick = sh.oninput = sh.onchange = null; sh.innerHTML = '<div class="grab"></div>' + html; sh.scrollTop = 0;
-  $('scrim').hidden = false; requestAnimationFrame(() => sh.classList.add('on'));
+  const tok = ++sheetTok; $('scrim').hidden = false; requestAnimationFrame(() => { if (tok === sheetTok) sh.classList.add('on'); });
   bind && bind(sh); fitStrips();
 }
-let sheetAt = 0;
-function closeSheet() { sheetBack = null; const li = $('leftIn'); if (li && $('sheet').classList.contains('on')) li.dispatchEvent(new Event('blur')); $('sheet').classList.remove('on', 'pop'); $('scrim').hidden = true; }
+let sheetAt = 0, sheetTok = 0;
+function closeSheet() { sheetBack = null; sheetTok++; const li = $('leftIn'); if (li && $('sheet').classList.contains('on')) li.dispatchEvent(new Event('blur')); $('sheet').classList.remove('on', 'pop'); $('scrim').hidden = true; }
 // a tap that lands on the dimmed background while the card is still sliding up doesn't close it
 $('scrim').onclick = () => { if (Date.now() - sheetAt > 400) dismissSheet(); };
 $('sheet').addEventListener('animationend', () => $('sheet').classList.remove('pop'));
@@ -340,12 +340,12 @@ function rateNotes(j) {
     else if (j.fee) out.push('Clock in as you work to see what this fee pays per hour.');
     if (j.worth != null && j.hours) {
       const diff = (j.fee || 0) - j.worth;
-      out.push(`At your ${rateText(j)} rate${j.otHours ? ' with overtime' : ''}, this work is worth <b>${money(Math.round(j.worth))}</b>` +
-        (j.fee ? `. The fee is ${money(Math.round(Math.abs(diff)))} ${diff >= 0 ? 'over' : 'under'} that.` : '.'));
+      out.push(`At your ${rateText(j)} rate${j.otHours ? ' with overtime' : ''}, this work is worth <b>${money(Math.round(j.worth))}${j.noRate ? '+' : ''}</b>` +
+        (j.noRate ? '.' : j.fee ? `. The fee is ${money(Math.round(Math.abs(diff)))} ${diff >= 0 ? 'over' : 'under'} that.` : '.'));
     } else if (j.fee && j.hours) out.push('Add your hourly rate in Edit to compare it with the fee.');
   }
   if (j.noRate) out.push(`${j.noRate} entr${j.noRate === 1 ? 'y' : 'ies'} (${hrs(j.noRateH)}) ${j.noRate === 1 ? 'has' : 'have'} no hourly rate, so ${j.billing === 'flat' ? 'Worth' : 'Earned'} leaves ${j.noRate === 1 ? 'it' : 'them'} out (the + means "at least"). Set the job's rate in Edit, or give ${j.noRate === 1 ? 'that entry' : 'those entries'} a rate.`);
-  if (j.otHours) out.push(`Overtime: ${otText(j.ot)}` + (j.billing === 'hourly' && j.earned != null ? `. Earned ${money(j.earned)} in total.` : '.'));
+  if (j.otHours) out.push(`Overtime: ${otText(j.ot)}` + (j.billing === 'hourly' && j.earned != null ? `. Earned ${money(j.earned)}${j.noRate ? '+' : ''} in total.` : '.'));
   return out.length ? `<div class="ratenote">${out.map(x => `<p>${x}</p>`).join('')}</div>` : '';
 }
 function grow(t) { if (!t) return; t.style.height = 'auto'; t.style.height = Math.max(44, t.scrollHeight) + 'px'; }
@@ -470,7 +470,7 @@ function askTime(title, initial, done, back, opt) {
       $('tCancel').onclick = () => back ? back() : closeSheet();
       if (back) sheetBack = back;
       $('tOk').onclick = $('tGo').onclick = () => { if (future(cur, ahead)) return; const v = cur.toISOString(); if (back) done(v); else if (done(v) !== false && $('sheet').querySelector('#tWheel')) closeSheet(); };
-      show(); requestAnimationFrame(() => { toSlot(false); const dd = $('tDays'), on = dd.querySelector('.chip.on'); if (on) dd.scrollLeft = on.offsetLeft - dd.clientWidth / 2 + on.offsetWidth / 2; });
+      show(); requestAnimationFrame(() => { if (!$('tDays')) return; /* already closed */ toSlot(false); const dd = $('tDays'), on = dd.querySelector('.chip.on'); if (on) dd.scrollLeft = on.offsetLeft - dd.clientWidth / 2 + on.offsetWidth / 2; });
     });
 }
 
@@ -589,10 +589,11 @@ function editEntry(id, jobId) {
   const brkMin = b => Math.max(0, ((b.end ? new Date(b.end) : new Date()) - new Date(b.start)) / 6e4);
   const dayTitle = () => { const x = d(e.start_at); return x.toLocaleDateString('en-US', x.getFullYear() === new Date().getFullYear() ? { weekday: 'long', month: 'short', day: 'numeric' } : { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
   let overlapOk = null, stash = null, rateTyped = false, leaveOk = false, longOk = null;
-  const snap = x => JSON.stringify({ j: x.job_id, s: x.start_at, e: x.end_at, b: x.breaks || [], c: x.comment || null, r: x.rate ?? null, o: x.ot_rate ?? null });
-  const dirty = () => { read(); return isNew || snap(e) !== snap(base); };
+  const tm = v => v ? +new Date(v) : null, cents = v => v == null || v === '' ? null : Math.round(+v * 100); // same moment / amount however it's written
+  const snap = x => JSON.stringify({ j: x.job_id, s: tm(x.start_at), e: tm(x.end_at), b: (x.breaks || []).map(b => [tm(b.start), tm(b.end)]), c: (x.comment || '').trim() || null, r: cents(x.rate), o: cents(x.ot_rate) });
+  const dirty = () => { read(); return snap(e) !== snap(base); };
   // tapping outside or pulling down with unsaved changes asks once instead of throwing them away
-  const guard = () => { if (dirty() && !leaveOk) { leaveOk = true; sheetBack = guard; $('sheet').style.transform = ''; toast('You have unsaved changes. Tap outside again to discard them.'); return; } closeSheet(); };
+  const guard = () => { if (dirty() && leaveOk !== snap(e)) { leaveOk = snap(e); /* warns again if you edit more after the first warning */ sheetBack = guard; $('sheet').style.transform = ''; toast('You have unsaved changes. Tap outside again to discard them.'); return; } closeSheet(); };
   const read = () => { // keep what was typed on the main view before moving to another step
     if (!$('eJob')) return;
     e.job_id = $('eJob').value; e.comment = $('eCom').value.trim() || null; e.rate = num($('eRate').value);
@@ -1095,7 +1096,7 @@ function jobPeek(id) {
   openSheet(`<div class="peek">
     ${tag(j.client)}<h3 class="ptitle">${esc(j.title)}</h3>
     <div class="facts strip" style="--n:3"><div><small>${big[0]}</small><b>${big[1]}</b></div><div><small>Hours</small><b>${hrs(j.hours)}</b></div><div><small>Real rate</small><b>${j.perHr ? money(Math.round(j.perHr)) + '/h' : '—'}</b></div></div>
-    <div class="pstat">${ST[j.status].e}&nbsp; ${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}${j.billing === 'flat' && j.worth != null && j.hours ? ` · worth ${money(Math.round(j.worth))} at your rate` : ''}</div>
+    <div class="pstat">${ST[j.status].e}&nbsp; ${ST[j.status].l}${j.status === 'partial' && j.owed_left ? ', ' + money(j.owed_left) + ' left' : ''}${j.billing === 'flat' && j.worth != null && j.hours ? ` · worth ${money(Math.round(j.worth))}${j.noRate ? '+' : ''} at your rate` : ''}</div>
     ${j.notes ? `<div class="pnote">${esc(j.notes)}</div>` : ''}
     <div class="month">${recent.length ? 'Recent time' : 'No time yet'}</div>
     ${recent.length ? `<div class="list">${recent.map(e => entryRowInner(e)).join('')}</div>` : ''}
