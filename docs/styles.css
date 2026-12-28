@@ -300,3 +300,4 @@ label.hold{display:block;position:relative;text-align:center;cursor:pointer}
 .swipe .entry:active{background:var(--raised)}
 .swipe:first-child>.entry{border-top:0}
 body.signedout .screen,body.signedout #azBar,body.signedout #syncBar{display:none!important}
+.screen{padding-bottom:calc(env(safe-area-inset-bottom) + 100px + var(--barH, 0px))}

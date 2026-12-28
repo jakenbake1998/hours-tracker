@@ -76,7 +76,7 @@ function tiersOf(j) {
 }
 const rateOf = (e, j) => +e.rate || +j.rate || 0; // an entry's own rate (rates that changed over time), else the job's
 function payParts(j, es) {
-  const tiers = tiersOf(j), used = {}, per = {}; let W = 0, D = 0, lo = Infinity, hi = 0; const ot = {};
+  const tiers = tiersOf(j), used = {}, per = {}; let W = 0, D = 0, lo = Infinity, hi = 0, noRate = 0, noRateH = 0; const ot = {};
   for (const e of [...es].sort((a, b) => a.start_at.localeCompare(b.start_at))) {
     const h = I.entryHours(e); const k = dayKey(d(e.start_at)); const before = used[k] || 0; used[k] = before + h;
     const parts = [];
@@ -84,11 +84,11 @@ function payParts(j, es) {
       const lo = Math.max(before, tiers[i][0]), hi = Math.min(before + h, i + 1 < tiers.length ? tiers[i + 1][0] : Infinity);
       if (hi > lo) parts.push([hi - lo, Math.max(tiers[i][1], +e.ot_rate || 1)]);
     }
-    per[e.id] = parts; const r = rateOf(e, j); if (r) { lo = Math.min(lo, r); hi = Math.max(hi, r); }
+    per[e.id] = parts; const r = rateOf(e, j); if (r) { lo = Math.min(lo, r); hi = Math.max(hi, r); } else { noRate++; noRateH += h; } // no rate anywhere: not counted in the money
     for (const [ph, m] of parts) { W += ph * m; D += ph * m * r; if (m > 1) ot[m] = (ot[m] || 0) + ph; }
   }
   if (j.rate) { lo = Math.min(lo, +j.rate); hi = Math.max(hi, +j.rate); }
-  return { W, D, ot, per, lo: hi ? lo : null, hi: hi || null };
+  return { W, D, ot, per, lo: hi ? lo : null, hi: hi || null, noRate: hi ? noRate : 0, noRateH: hi ? noRateH : 0 };
 }
 const rateText = j => j.rHi == null ? '' : j.rLo !== j.rHi ? `${money(j.rLo)}–${money(j.rHi)}/h` : money(j.rHi) + '/h';
 const otText = ot => Object.entries(ot).sort((a, b) => a[0] - b[0]).map(([m, h]) => `${hrs(h)} at ${mult(+m)}`).join(', ');
@@ -104,7 +104,7 @@ function model() {
     const otHours = Object.values(P.ot).reduce((s, h) => s + h, 0);
     const worth = j.billing !== 'none' && P.hi ? P.D : null;
     const earned = j.billing === 'flat' ? j.fee : j.billing === 'hourly' ? worth : null;
-    return { ...j, client: clientOf(j), entries: es, hours, rLo: P.lo, rHi: P.hi, last: es[0]?.start_at || j.created_at || '', earned, perHr: earned && doneH ? earned / doneH : null, doneH, worth, ot: P.ot, otHours };
+    return { ...j, client: clientOf(j), entries: es, hours, rLo: P.lo, rHi: P.hi, last: es[0]?.start_at || j.created_at || '', earned, perHr: earned && doneH && !(j.billing === 'hourly' && P.noRate) ? earned / doneH : null, doneH, worth, noRate: P.noRate, noRateH: P.noRateH, ot: P.ot, otHours };
   });
   const running = S.data.entries.find(e => !e.end_at) || null;
   return { jobs, running, parts };
@@ -151,7 +151,7 @@ const tag = (c, sm) => `<span class="tag ${sm ? 'sm' : ''}" style="background:${
 
 function feeText(j) {
   if (j.status === 'partial' && j.owed_left) return money(j.owed_left) + ' left';
-  if (j.earned != null) return money(Math.abs(j.earned) >= 1000 ? Math.round(j.earned) : j.earned); // whole dollars once it's in the thousands, like the job page
+  if (j.earned != null) return money(Math.abs(j.earned) >= 1000 ? Math.round(j.earned) : j.earned) + (j.billing === 'hourly' && j.noRate ? '+' : ''); // whole dollars once it's in the thousands, like the job page
   return '';
 }
 function row(j, withTag) {
@@ -218,6 +218,7 @@ function renderSync() {
   const bar = $('syncBar'), why = S.lastError || '';
   const plain = /column|schema cache/i.test(why) ? 'the database needs the newest Hours_update SQL run in Supabase' : why;
   bar.hidden = S.demo || !(f || S.status === 'error');
+  requestAnimationFrame(() => document.body.style.setProperty('--barH', bar.hidden ? '0px' : bar.offsetHeight + 8 + 'px')); // lists scroll clear of the bar
   if (!bar.hidden) bar.innerHTML = `<span>${f ? `${f} change${f === 1 ? '' : 's'} couldn't be saved online` : 'Sync problem'}${plain ? ': ' + esc(plain) : ''}</span><span class="sbb"><button id="sbRetry">Try again</button>${f ? '<button id="sbDrop">Discard</button>' : ''}</span>`;
   if (!bar.hidden) {
     $('sbRetry').onclick = () => (f ? S.retryFailed() : S.refresh());
@@ -315,9 +316,9 @@ function factsHtml(j) {
   const R = v => v == null ? '—' : money(Math.round(v));
   const F = v => money(Math.abs(v) >= 1000 ? Math.round(v) : v); // whole dollars from $1,000 up, like the list
   const cells = j.billing === 'flat'
-    ? [c('Fee', j.fee != null ? F(j.fee) : '—'), c('Worth', j.worth != null ? (j.hours ? R(j.worth) : '—') : '<button class="set" data-setedit>Set in Edit</button>'), c('Hours', hrs(j.hours)), c('Real rate', j.perHr ? money(Math.round(j.perHr)) + '/h' : '—')]
+    ? [c('Fee', j.fee != null ? F(j.fee) : '—'), c('Worth', j.worth != null ? (j.hours ? R(j.worth) + (j.noRate ? '+' : '') : '—') : '<button class="set" data-setedit>Set in Edit</button>'), c('Hours', hrs(j.hours)), c('Real rate', j.perHr ? money(Math.round(j.perHr)) + '/h' : '—')]
     : j.billing === 'hourly'
-    ? [c('Earned', j.earned != null ? F(j.earned) : '—'), c('Rate', j.rHi ? rateText(j) : '<button class="set" data-setedit>Set in Edit</button>'), c('Hours', hrs(j.hours)), c('Overtime', j.otHours ? hrs(j.otHours) : '—')]
+    ? [c('Earned', j.earned != null ? F(j.earned) + (j.noRate ? '+' : '') : '—'), c('Rate', j.rHi ? rateText(j) : '<button class="set" data-setedit>Set in Edit</button>'), c('Hours', hrs(j.hours)), c('Overtime', j.otHours ? hrs(j.otHours) : '—')]
     : [c('Hours', hrs(j.hours)), c('Pay', 'None')];
   const info = rateNotes(j);
   return `<div class="facts strip${info ? ' hasinfo' : ''}" style="--n:${cells.length}">${cells.join('')}${info ? `<button id="infoBtn" class="info${infoOpen ? ' on' : ''}" aria-label="Rate details">i</button>` : ''}</div>` +
@@ -343,6 +344,7 @@ function rateNotes(j) {
         (j.fee ? `. The fee is ${money(Math.round(Math.abs(diff)))} ${diff >= 0 ? 'over' : 'under'} that.` : '.'));
     } else if (j.fee && j.hours) out.push('Add your hourly rate in Edit to compare it with the fee.');
   }
+  if (j.noRate) out.push(`${j.noRate} entr${j.noRate === 1 ? 'y' : 'ies'} (${hrs(j.noRateH)}) ${j.noRate === 1 ? 'has' : 'have'} no hourly rate, so ${j.billing === 'flat' ? 'Worth' : 'Earned'} leaves ${j.noRate === 1 ? 'it' : 'them'} out (the + means "at least"). Set the job's rate in Edit, or give ${j.noRate === 1 ? 'that entry' : 'those entries'} a rate.`);
   if (j.otHours) out.push(`Overtime: ${otText(j.ot)}` + (j.billing === 'hourly' && j.earned != null ? `. Earned ${money(j.earned)} in total.` : '.'));
   return out.length ? `<div class="ratenote">${out.map(x => `<p>${x}</p>`).join('')}</div>` : '';
 }
@@ -1089,7 +1091,7 @@ function jobPeek(id) {
 
   const run = M.running && M.running.job_id === j.id;
   const recent = j.entries.slice(0, 5);
-  const big = j.billing === 'flat' ? ['Fee', j.fee != null ? money(j.fee) : '—'] : j.billing === 'hourly' ? ['Earned', j.earned != null ? money(Math.round(j.earned)) : '—'] : ['Pay', 'None'];
+  const big = j.billing === 'flat' ? ['Fee', j.fee != null ? money(j.fee) : '—'] : j.billing === 'hourly' ? ['Earned', j.earned != null ? money(Math.round(j.earned)) + (j.noRate ? '+' : '') : '—'] : ['Pay', 'None'];
   openSheet(`<div class="peek">
     ${tag(j.client)}<h3 class="ptitle">${esc(j.title)}</h3>
     <div class="facts strip" style="--n:3"><div><small>${big[0]}</small><b>${big[1]}</b></div><div><small>Hours</small><b>${hrs(j.hours)}</b></div><div><small>Real rate</small><b>${j.perHr ? money(Math.round(j.perHr)) + '/h' : '—'}</b></div></div>
