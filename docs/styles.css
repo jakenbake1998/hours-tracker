@@ -299,3 +299,4 @@ label.hold{display:block;position:relative;text-align:center;cursor:pointer}
 .sheet:not(.on){visibility:hidden;transition:transform .25s ease,visibility 0s .25s} /* a closed card never peeks out under the tabs */
 .swipe .entry:active{background:var(--raised)}
 .swipe:first-child>.entry{border-top:0}
+body.signedout .screen,body.signedout #azBar,body.signedout #syncBar{display:none!important}

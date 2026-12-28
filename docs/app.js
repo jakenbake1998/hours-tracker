@@ -928,14 +928,25 @@ $('authForm').onsubmit = async ev => {
   } catch (e) { $('aErr').textContent = e.message || String(e); }
   $('aGo').disabled = false;
 };
+// sign-in screen; if changes are waiting on this phone, say they're safe
+function showAuth(expired) {
+  closeSheet(); document.body.classList.add('signedout'); $('auth').hidden = false; $('tabs').hidden = true; $('syncBar').hidden = true;
+  const n = S.outbox.length + S.failed.length;
+  $('authMsg').textContent = (expired ? 'Your login ran out. Sign in again to keep syncing.' : 'Sign in to see your jobs.') +
+    (n ? ` ${n} change${n === 1 ? '' : 's'} on this phone will be saved once you do.` : '');
+}
+S.onSignedOut(() => showAuth(true));
+let started = false;
 async function start() {
-  $('auth').hidden = true; $('tabs').hidden = false;
+  $('auth').hidden = true; $('tabs').hidden = false; document.body.classList.remove('signedout');
+  if (started) { await S.refresh(); render(); return; } // signed back in: send what was waiting, then reload
+  started = true;
   renderFilters(); initExport(); show('jobs');
   await S.refresh(); initExport(); render();
 }
 (async () => {
   const s = await S.session();
-  if (s) start(); else { $('auth').hidden = false; }
+  if (s) start(); else showAuth(Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k)) && S.data.jobs.length > 0);
 })();
 
 // ---------- swipe an entry: Edit / Delete ----------

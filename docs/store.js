@@ -38,7 +38,26 @@
       const saved = Object.keys(localStorage).some(k => /^sb-.*-auth-token$/.test(k));
       return saved && this.data.jobs.length && !navigator.onLine ? { offline: true } : null;
     },
-    async signIn(email, password) { const { error } = await sb.auth.signInWithPassword({ email, password }); if (error) throw error; },
+    async signIn(email, password) {
+      const { data, error } = await sb.auth.signInWithPassword({ email, password }); if (error) throw error;
+      // a different account on this phone: the saved copy and unsaved changes belong to the other one, so don't send them under this login
+      const was = localStorage.getItem(P + 'owner'), now = data.user && data.user.email;
+      if (was && now && was !== now) { this.data = { clients: [], jobs: [], entries: [], settings: { id: 1, data: {} } }; this.outbox = []; this.failed = []; this.persist(); }
+      if (now) localStorage.setItem(P + 'owner', now);
+      this.signedOut = false;
+    },
+    // ---- the login ran out while the app was open: keep every change, ask to sign in again ----
+    signedOut: false,
+    lost() { if (demo || this.signedOut || this.signingOut) return; this.signedOut = true; this.status = 'idle'; this.lastError = null; this.emit(); this.lostFns.forEach(fn => fn()); },
+    lostFns: new Set(),
+    onSignedOut(fn) { this.lostFns.add(fn); },
+    async checkLogin() { // after a login-type error: is the login really gone, or did it just need refreshing?
+      if (demo || !navigator.onLine) return;
+      try {
+        const { data } = await sb.auth.getSession(); if (!data.session) return this.lost();
+        const { error } = await sb.auth.refreshSession(); if (error && navigator.onLine && !/fetch|network|Load failed/i.test(error.message || '')) this.lost();
+      } catch {}
+    },
     async signUp(email, password) {
       const { data, error } = await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + location.pathname } });
       if (error) throw error; return !!data.session;
@@ -47,16 +66,18 @@
       if (!demo) {
         await this.flush();
         const left = this.outbox.length + this.failed.length;
-        if (left && !confirm(`${left} change${left === 1 ? " hasn't" : "s haven't"} been saved online yet and will be lost. Sign out anyway?`)) return;
+        this.signingOut = true;
+        if (left && !confirm(`${left} change${left === 1 ? " hasn't" : "s haven't"} been saved online yet and will be lost. Sign out anyway?`)) { this.signingOut = false; return; }
         const { error } = await sb.auth.signOut({ scope: 'local' }); // this device only: works without signal too
         if (error && navigator.onLine) { alert('Could not sign out: ' + error.message); return; }
       }
-      ['cache', 'outbox', 'failed'].forEach(k => localStorage.removeItem(P + k)); location.reload();
+      ['cache', 'outbox', 'failed', 'owner'].forEach(k => localStorage.removeItem(P + k)); location.reload();
     },
 
     // ---- reading ----
     async refresh() {
       if (demo) { this.emit(); return; }
+      if (this.signedOut) return; // wait for the sign-in; changes stay saved on the phone
       if (this.outbox.length) await this.flush();
       if (this.outbox.length) return; // still offline; keep local copy
       try {
@@ -103,7 +124,7 @@
       this.ver++; if (!demo) this.outbox.push(op); this.persist(); this.emit(); if (!demo) this.flush(); },
 
     async flush() {
-      if (demo || this.flushing || !this.outbox.length) return;
+      if (demo || this.flushing || !this.outbox.length || this.signedOut) return;
       this.flushing = true; this.status = 'syncing'; this.emit();
       try {
         while (this.outbox.length) {
@@ -126,6 +147,7 @@
     retryFailed() { this.outbox.push(...this.failed.map(({ why, at, ...op }) => op)); this.failed = []; this.persist(); this.emit(); return this.flush().then(() => this.refresh()); },
     dropFailed() { this.failed = []; this.status = 'idle'; this.lastError = null; this.persist(); this.emit(); return this.refresh(); },
     fail(e) {
+      if (/JWT|PGRST301|401|42501|permission denied|refresh.token|not authenticated/i.test((e?.code || '') + ' ' + (e?.message || ''))) { this.status = 'idle'; this.emit(); this.checkLogin(); return; }
       const offline = !navigator.onLine || /fetch|network|Load failed/i.test(e?.message || '');
       this.status = offline ? 'offline' : 'error';
       this.lastError = offline ? null : /column|schema cache/i.test(e?.message || '') ? 'The database needs an update: run the newest Hours_update SQL file in Supabase, then reopen the app.' : (e?.message || String(e));
@@ -171,6 +193,10 @@
   function clean(row) { const r = { ...row }; for (const k of Object.keys(r)) if (k.startsWith('_') || (NEWCOLS.includes(k) && r[k] == null)) delete r[k]; return r; }
 
   addEventListener('online', () => S.flush().then(() => S.refresh()));
+  if (!demo) sb.auth.onAuthStateChange((ev, sess) => {
+    if (ev === 'SIGNED_OUT') S.lost(); // the login ended on its own (expired, revoked)
+    if (sess && sess.user && sess.user.email && !localStorage.getItem(P + 'owner')) localStorage.setItem(P + 'owner', sess.user.email);
+  });
   setInterval(() => { if (S.outbox.length && !S.flushing && navigator.onLine) S.flush(); }, 30000); // weak signal: keep trying
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') S.refresh(); });
   window.Store = S;
