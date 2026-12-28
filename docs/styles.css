@@ -184,11 +184,11 @@ input[type=search]{-webkit-appearance:none;appearance:none}
 .wheelbox,.when,.days,.tabs,.chip,.seg,.sheethead{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 
 /* batch 3 */
-.facts.strip{grid-template-columns:repeat(var(--n),1fr);margin:12px 0 14px}
-.facts.strip.hasinfo{grid-template-columns:repeat(var(--n),1fr) 40px}
+.facts.strip{grid-template-columns:repeat(var(--n),minmax(0,auto));margin:12px 0 14px}
+.facts.strip.hasinfo{grid-template-columns:repeat(var(--n),minmax(0,auto)) 40px}
 .facts.strip div{padding:9px 8px;min-width:0}
 .facts.strip small{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.facts.strip b{font-size:16px;white-space:nowrap}
+.facts.strip b{font-size:16px;white-space:nowrap;display:block}
 .facts.strip .set{font-size:13px}
 .facts .info{background:var(--surface);color:var(--link);font:italic 700 17px Georgia,serif;display:flex;align-items:center;justify-content:center}
 .facts .info.on{background:var(--link);color:#0B1220}
@@ -292,5 +292,8 @@ label.hold{display:block;position:relative;text-align:center;cursor:pointer}
 #syncBar[hidden]{display:none}
 #syncBar .sbb{display:flex;gap:6px;flex-shrink:0}
 #syncBar button{background:rgba(255,255,255,.12);color:#fff;border-radius:8px;padding:6px 10px;font-weight:600;font-size:13px}
-.screen.under.live{pointer-events:auto}
+.screen.under.tapok{pointer-events:auto}
 .entry .nd{color:var(--muted);font-size:11px}
+.row .main .m span{flex:none}
+.row .main .m span:last-child{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sheet:not(.on){visibility:hidden;transition:transform .25s ease,visibility 0s .25s} /* a closed card never peeks out under the tabs */

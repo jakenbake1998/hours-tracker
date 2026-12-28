@@ -18,6 +18,8 @@ const hrs = h => (Math.round(h * 100) / 100) + 'h';
 const fmtT = s => d(s).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 const fmtDay = s => d(s).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
 const short = s => { if (!s) return 'no time yet'; const x = d(s); return x.toLocaleDateString('en-US', x.getFullYear() === new Date().getFullYear() ? { month: 'short', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' }); };
+// job rows: older years as Oct 17 '22 so the date fits next to the hours and rate
+const rowDate = s => { if (!s) return 'no time yet'; const x = d(s); const md = x.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); return x.getFullYear() === new Date().getFullYear() ? md : `${md} ’${String(x.getFullYear()).slice(2)}`; };
 const pad = n => String(n).padStart(2, '0');
 const toInput = s => { const x = d(s); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T${pad(x.getHours())}:${pad(x.getMinutes())}`; };
 const fromInput = v => v ? new Date(v).toISOString() : null;
@@ -127,7 +129,7 @@ function openSheet(html, bind) {
   sheetBack = null;
   const sh = $('sheet'); if (!sh.classList.contains('on')) { sh.classList.remove('pop'); sheetAt = Date.now(); } sh.style.transform = ''; sh.onclick = sh.oninput = sh.onchange = null; sh.innerHTML = '<div class="grab"></div>' + html;
   $('scrim').hidden = false; requestAnimationFrame(() => sh.classList.add('on'));
-  bind && bind(sh);
+  bind && bind(sh); fitStrips();
 }
 let sheetAt = 0;
 function closeSheet() { sheetBack = null; const li = $('leftIn'); if (li && $('sheet').classList.contains('on')) li.dispatchEvent(new Event('blur')); $('sheet').classList.remove('on', 'pop'); $('scrim').hidden = true; }
@@ -149,14 +151,14 @@ const tag = (c, sm) => `<span class="tag ${sm ? 'sm' : ''}" style="background:${
 
 function feeText(j) {
   if (j.status === 'partial' && j.owed_left) return money(j.owed_left) + ' left';
-  if (j.earned != null) return money(j.earned);
+  if (j.earned != null) return money(j.earned >= 1000 ? Math.round(j.earned) : j.earned); // whole dollars once it's in the thousands, like the job page
   return '';
 }
 function row(j, withTag) {
   return `<label class="row" data-j="${j.id}" role="button" tabindex="0"><input type="checkbox" switch class="hz" tabindex="-1" aria-hidden="true">
     <span class="tick" style="background:${esc(j.client.color)}"></span>
     <div class="main"><div class="t">${withTag ? tag(j.client, 1) : ''}${esc(j.title)}</div>
-      <div class="m"><span>${hrs(j.hours)}</span>${j.perHr && j.billing !== 'hourly' ? `<span>${money(Math.round(j.perHr))}/hr</span>` : ''}<span>${short(j.entries[0]?.start_at)}</span></div></div>
+      <div class="m"><span>${hrs(j.hours)}</span>${j.perHr && j.billing !== 'hourly' ? `<span>${money(Math.round(j.perHr))}/h</span>` : ''}<span>${rowDate(j.entries[0]?.start_at)}</span></div></div>
     <div class="right"><div class="fee ${feeText(j) ? '' : 'none'}">${feeText(j) || 'no fee'}</div>${j.billing === 'hourly' && j.rHi ? `<div class="m" style="justify-content:flex-end">${rateText(j)}</div>` : ''}</div>
     <button class="stat" data-st="${j.id}" aria-label="Payment status: ${ST[j.status].l}">${ST[j.status].e}</button>
   </label>`;
@@ -831,7 +833,7 @@ const TABS = ['jobs', 'entries', 'export'], scrollMem = {};
 let anims = [], animT = null;
 function endAnims() {
   clearTimeout(animT); anims.forEach(a => a.cancel()); anims = [];
-  document.querySelectorAll('.screen.anim, .screen.under').forEach(x => { x.classList.remove('anim', 'under', 'drag'); x.style.transform = ''; });
+  document.querySelectorAll('.screen.anim, .screen.under').forEach(x => { x.classList.remove('anim', 'under', 'drag', 'tapok'); x.style.transform = ''; });
 }
 function show(s, how) {
   endAnims();
@@ -846,7 +848,7 @@ function show(s, how) {
   el.scrollTop = s === 'job' ? 0 : (scrollMem[s] || 0);
   if (!how || !oldEl || calm()) return;
   const ease = 'cubic-bezier(.22,.9,.3,1)', top = how.back ? oldEl : el, under = how.back ? el : oldEl;
-  top.classList.add('anim'); under.classList.add('under'); if (how.back) under.classList.add('live'); under.scrollTop = scrollMem[under.id.slice(2)] || under.scrollTop;
+  top.classList.add('anim'); under.classList.add('under'); if (how.back) under.classList.add('tapok'); under.scrollTop = scrollMem[under.id.slice(2)] || under.scrollTop;
   if (how.from) {
     const r = how.from.getBoundingClientRect(), b = el.getBoundingClientRect();
     anims.push(el.animate([{ clipPath: `inset(${r.top - b.top}px ${b.right - r.right}px ${b.bottom - r.bottom}px ${r.left - b.left}px round 14px)`, opacity: .5 },
@@ -867,7 +869,18 @@ function render() {
   if (screen === 'entries') renderEntries();
   if (screen === 'export') renderExport();
   renderLive(); renderSync(); // the problem banner shows on every screen
+  fitStrips();
 }
+// numbers in the top strips: if one still doesn't fit its box, shrink that strip's text a step at a time (never below 11px)
+function fitStrips() {
+  const fit = () => document.querySelectorAll('.facts.strip').forEach(st => {
+    if (!st.offsetWidth) return; // not on screen yet
+    const bs = [...st.querySelectorAll('b')]; let size = 16; bs.forEach(b => b.style.fontSize = '');
+    while (size > 11 && bs.some(b => b.scrollWidth > b.clientWidth + 1)) { size--; bs.forEach(b => b.style.fontSize = size + 'px'); }
+  });
+  fit(); requestAnimationFrame(fit); setTimeout(fit, 300); // again once a slide-in has settled
+}
+addEventListener('resize', fitStrips);
 $('tabs').onclick = e => {
   const b = e.target.closest('[data-s]'); if (!b) return; const s = b.dataset.s;
   if (screen === 'job' && s === 'jobs') { show('jobs', { back: true }); return; }
