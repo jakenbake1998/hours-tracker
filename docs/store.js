@@ -48,7 +48,7 @@
         await this.flush();
         const left = this.outbox.length + this.failed.length;
         if (left && !confirm(`${left} change${left === 1 ? " hasn't" : "s haven't"} been saved online yet and will be lost. Sign out anyway?`)) return;
-        const { error } = await sb.auth.signOut();
+        const { error } = await sb.auth.signOut({ scope: 'local' }); // this device only: works without signal too
         if (error && navigator.onLine) { alert('Could not sign out: ' + error.message); return; }
       }
       ['cache', 'outbox', 'failed'].forEach(k => localStorage.removeItem(P + k)); location.reload();
@@ -72,6 +72,11 @@
           next[t] = rows;
         }
         next.settings = next.settings[0] || { id: 1, data: {} };
+        for (const f of this.failed) { // keep showing changes that couldn't be saved yet, so a refresh doesn't hide them
+          if (f.table === 'settings') { if (f.op === 'put') next.settings = f.row; continue; }
+          const id = f.row ? f.row.id : f.id; next[f.table] = next[f.table].filter(r => r.id !== id);
+          if (f.op === 'put') next[f.table].push(f.row);
+        }
         if (this.ver !== ver || this.outbox.length) { this.status = 'idle'; this.emit(); return this.flush(); }
         this.data = next; this.status = 'idle'; this.lastError = null;
         this.persist(); this.emit();
@@ -92,7 +97,10 @@
       if (table === 'jobs') this.data.entries = this.data.entries.filter(e => e.job_id !== id);
       this.queue({ op: 'del', table, id });
     },
-    queue(op) { this.ver++; if (!demo) this.outbox.push(op); this.persist(); this.emit(); if (!demo) this.flush(); },
+    queue(op) {
+      const id = op.row ? op.row.id : op.id; // a newer change replaces an older one that couldn't be saved
+      if (this.failed.length) this.failed = this.failed.filter(f => !(f.table === op.table && (f.row ? f.row.id : f.id) === id));
+      this.ver++; if (!demo) this.outbox.push(op); this.persist(); this.emit(); if (!demo) this.flush(); },
 
     async flush() {
       if (demo || this.flushing || !this.outbox.length) return;
@@ -157,12 +165,13 @@
   // a refusal from the database (bad data), as opposed to no signal or an expired login
   function refused(e) {
     if (!navigator.onLine || /fetch|network|Load failed|timeout/i.test(e?.message || '')) return false;
-    if (/JWT|PGRST301|401|auth/i.test((e?.code || '') + ' ' + (e?.message || ''))) return false;
-    return !!e?.code;
+    // only the data itself being refused is set aside (bad value, missing row, missing column); a login or server problem waits and retries
+    return /^(22|23)\d{3}$|^PGRST204$|^42703$/.test(e?.code || '');
   }
   function clean(row) { const r = { ...row }; for (const k of Object.keys(r)) if (k.startsWith('_') || (NEWCOLS.includes(k) && r[k] == null)) delete r[k]; return r; }
 
   addEventListener('online', () => S.flush().then(() => S.refresh()));
+  setInterval(() => { if (S.outbox.length && !S.flushing && navigator.onLine) S.flush(); }, 30000); // weak signal: keep trying
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') S.refresh(); });
   window.Store = S;
 })();
